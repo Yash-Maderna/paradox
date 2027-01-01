@@ -136,3 +136,42 @@ fn file_first_commit_distinguishes_a_literal_dash_message_from_the_actual_separa
     assert_eq!(fs::read(root.join("a.ts")).unwrap(), first.as_bytes());
     assert_eq!(fs::read(root.join("c.ts")).unwrap(), last.as_bytes());
 }
+
+#[test]
+fn automatic_staging_stops_for_new_secret_files_until_they_are_added_on_purpose() {
+    let temp = fixture();
+    let root = temp.path();
+    let paradox = |directory: &Path, args: &[&str]| {
+        command(directory, env!("CARGO_BIN_EXE_paradox"))
+            .env("GIT_CONFIG_GLOBAL", root.join("absent-global"))
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let head = || git(root, &["rev-parse", "HEAD"]);
+    let base = head();
+    fs::create_dir(root.join("app")).unwrap();
+    fs::write(root.join("app/.env"), "PASSWORD=example\n").unwrap();
+    fs::write(root.join("app/.env.example"), "PASSWORD=\n").unwrap();
+    fs::write(root.join("a.ts"), "changed\n").unwrap();
+    for directory in [root.to_path_buf(), root.join("app")] {
+        let stopped = paradox(&directory, &["commit", "-m", "everything"]);
+        let message = String::from_utf8_lossy(&stopped.stderr);
+        assert_eq!(stopped.status.code(), Some(1), "{message}");
+        assert!(message.contains("app/.env\n"), "{message}");
+        assert!(!message.contains(".env.example"), "{message}");
+        assert_eq!(head(), base);
+        assert_eq!(git(root, &["diff", "--cached", "--name-only"]), "");
+    }
+    // Other files can still be committed by name.
+    ok(paradox(root, &["commit", "-m", "only a", "--", "a.ts"]));
+    assert_ne!(head(), base);
+    git(root, &["add", "app/.env"]);
+    ok(paradox(root, &["commit", "-m", "on purpose"]));
+    let files = git(root, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert!(files.contains("app/.env\n") && files.contains("app/.env.example\n"));
+    // A secret that is already part of the project does not stop later commits.
+    fs::write(root.join("app/.env"), "PASSWORD=second\n").unwrap();
+    ok(paradox(root, &["commit", "-m", "later change"]));
+}

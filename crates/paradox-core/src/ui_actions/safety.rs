@@ -74,17 +74,28 @@ fn selected_paths(git: &mut Git, action: &Action) -> Result<Vec<String>> {
                     "ls-files",
                     "--cached",
                     "--others",
+                    "--exclude-standard",
                     "-z",
                     "--",
                     &path,
                 ],
                 None,
             )?;
-            for name in fields(&data) {
-                paths.insert(std::str::from_utf8(name)?.to_owned());
-            }
-            if paths.is_empty() {
+            let names = fields(&data);
+            if names.is_empty() {
+                // A folder never brings its ignored files along. A single file
+                // stays selectable: it was named, or its deletion is staged.
+                let folder = fs::symlink_metadata(git.repo.root.join(&path))
+                    .is_ok_and(|metadata| metadata.is_dir());
+                ensure!(
+                    !folder,
+                    "nothing to discard in {path}: it is empty or has only ignored files"
+                );
                 paths.insert(path);
+            } else {
+                for name in names {
+                    paths.insert(std::str::from_utf8(name)?.to_owned());
+                }
             }
         }
     } else {

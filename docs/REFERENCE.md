@@ -34,7 +34,15 @@ The [M4.5 report](milestones/M4.5.md) records the complete three-OS rerun:
 functional, terminal, concurrency, performance, audit and ten-minute idle gates
 all passed. Idle watcher RSS was 9.54 MB on Linux, 13.45 MB on macOS and 7.47 MB
 on Windows, with near-zero CPU. No new threshold exception was needed there.
-The Git UI is implemented through M7; per-file loop visualization remains M8.
+The Git UI is implemented through M7. From M8, `paradox ui` now opens on
+**Go back**: one file's saved versions as a timeline, compared with the file as
+it is now or with another version, going back with a confirmation and an undo,
+and keeping a version. The all-files timeline and `--at` in the browser remain.
+The sign at the bottom left says whether saves are being kept. It reports a
+problem when a changed tracked file has no saved copy after 15 seconds, or when
+neither `paradox init` nor a watcher covers the project. **Fix it** saves the
+current files and starts `paradox watch --background`, which stops when idle as
+usual. Looking at the page never saves or sets up anything by itself.
 This is suitable for a controlled Git-backed trial; full release
 hardening remains in M9. Do not alias `git` to this development build yet.
 
@@ -183,7 +191,8 @@ paradox timeline
 IDs and message substrings select versions of the named file in the current
 worktree. Ambiguous messages fail with a request to use an ID. Relative times
 accept seconds, minutes, hours or days (`30s`, `10m`, `2h`, `1d`), using the newest
-known loop or committed version at/before that time. The list includes UTC
+known loop or committed version at/before that time. Only commits that changed
+the file count, so committing other files never hides a newer save. The list includes UTC
 timestamps, relative ages, kinds, pins, provenance and the HEAD baseline.
 `compare` uses a unified diff, with colors on a terminal; `NO_COLOR` disables them.
 M5's `timeline` picker lists tracked files with uncommitted changes or a net

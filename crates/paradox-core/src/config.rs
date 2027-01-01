@@ -28,6 +28,18 @@ impl Default for Config {
                 "*.pem".into(),
                 "*.key".into(),
                 "id_rsa*".into(),
+                "id_dsa*".into(),
+                "id_ecdsa*".into(),
+                "id_ed25519*".into(),
+                "*.p12".into(),
+                "*.pfx".into(),
+                "*.ppk".into(),
+                "*.jks".into(),
+                "*.keystore".into(),
+                "*.kdbx".into(),
+                ".netrc".into(),
+                ".pypirc".into(),
+                ".git-credentials".into(),
             ],
             safety_loop_commands: Vec::new(),
             watch_idle_minutes: 30,
@@ -35,7 +47,48 @@ impl Default for Config {
     }
 }
 
+/// Names that usually hold passwords or keys but are not banned from loops.
+const ASK_BEFORE_COMMIT: [&str; 7] = [
+    "credentials.json",
+    "service-account*.json",
+    "service_account*.json",
+    "secrets.json",
+    "secrets.toml",
+    "secrets.yaml",
+    "secrets.yml",
+];
+
+/// Public halves and fill-in templates are meant to be shared.
+const SAFE_TO_SHARE: [&str; 5] = [".pub", ".example", ".sample", ".template", ".dist"];
+
 impl Config {
+    /// The paths whose names look like they hold passwords or keys.
+    pub fn secret_looking(&self, paths: Vec<String>) -> Result<Vec<String>> {
+        let defaults = Self::default().secrets_denylist;
+        let mut builder = globset::GlobSetBuilder::new();
+        for pattern in defaults
+            .iter()
+            .chain(&self.secrets_denylist)
+            .map(String::as_str)
+            .chain(ASK_BEFORE_COMMIT)
+        {
+            builder.add(
+                globset::GlobBuilder::new(pattern)
+                    .case_insensitive(true)
+                    .build()?,
+            );
+        }
+        let names = builder.build()?;
+        Ok(paths
+            .into_iter()
+            .filter(|path| {
+                let lower = path.to_lowercase();
+                !SAFE_TO_SHARE.iter().any(|end| lower.ends_with(end))
+                    && (names.is_match(path) || path.split('/').any(|part| names.is_match(part)))
+            })
+            .collect())
+    }
+
     /// Owned commands synchronize this hint after loading configuration.
     /// Disabled pass-through never needs to parse TOML to discover the flag.
     pub fn sync_safety_flag(&self, store: &Path) -> Result<()> {
@@ -89,6 +142,37 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn secret_looking_names_are_found_but_shared_templates_are_not() {
+        let found = |path: &str| {
+            !Config::default()
+                .secret_looking(vec![path.into()])
+                .unwrap()
+                .is_empty()
+        };
+        for path in [
+            ".env",
+            "app/.env.local",
+            "keys/server.PEM",
+            "id_ed25519",
+            "deploy/credentials.json",
+            "service-account-live.json",
+            "config/secrets.yml",
+        ] {
+            assert!(found(path), "{path}");
+        }
+        for path in [
+            ".env.example",
+            "app/.env.sample",
+            "id_ed25519.pub",
+            "src/environment.ts",
+            "src/keyboard.ts",
+            "docs/secrets.md",
+        ] {
+            assert!(!found(path), "{path}");
+        }
+    }
+
     #[test]
     fn legacy_config_gets_time_and_count_defaults_and_flag_sync_is_idempotent() {
         let directory = tempfile::tempdir().unwrap();

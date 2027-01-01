@@ -51,6 +51,44 @@ fn commit_command(mut command: std::process::Command, capture: bool) -> Result<C
     }
 }
 
+/// Automatic staging must not publish a new password or key file by surprise.
+/// A file the user staged on purpose is no longer untracked and passes.
+fn refuse_new_secrets(
+    repo: &Repo,
+    paths: &[std::ffi::OsString],
+    options: &[std::ffi::OsString],
+) -> Result<()> {
+    let output = repo.git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let untracked = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect();
+    let config = crate::config::Config::load(&repo.store).unwrap_or_default();
+    let mut secrets = config.secret_looking(untracked)?;
+    if secrets.is_empty() {
+        return Ok(());
+    }
+    // Ask Git which of them this commit would really add.
+    let mut preview = repo.globals.clone();
+    preview.extend(["add", "-A", "--dry-run"].map(std::ffi::OsString::from));
+    preview.extend(options.iter().cloned());
+    if !paths.is_empty() {
+        preview.push("--".into());
+        preview.extend(paths.iter().cloned());
+    }
+    let output = crate::git::command(&preview).output()?;
+    let added = String::from_utf8_lossy(&output.stdout);
+    secrets.retain(|path| added.lines().any(|line| line == format!("add '{path}'")));
+    anyhow::ensure!(
+        secrets.is_empty(),
+        "nothing was committed: these new files look like they hold passwords or keys:\n  {}\nTo keep them out, add them to .gitignore. To commit one anyway, run `git add <file>` first.",
+        secrets.join("\n  ")
+    );
+    Ok(())
+}
+
 /// Shared CLI/UI commit orchestration. ExistingIndex never stages unrelated
 /// work: Git constructs its index, then mandatory hooks strip marker bytes.
 pub fn execute_commit(
@@ -71,6 +109,7 @@ pub fn execute_commit(
     }
     let existing_index = matches!(stage, StagePolicy::ExistingIndex);
     if let StagePolicy::Auto { paths, options } = stage {
+        refuse_new_secrets(&repo, &paths, &options)?;
         let mut add = repo.globals.clone();
         add.extend([OsString::from("add"), OsString::from("-A")]);
         add.extend(options);

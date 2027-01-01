@@ -79,6 +79,13 @@ jobs:
           echo changed >> "files/$(cd files && ls paradox-* | grep "$([ "$RUNNER_OS" = macOS ] && echo macos || echo linux)-$([ "$RUNNER_ARCH" = ARM64 ] && echo arm64 || echo x64)")"
           if PARADOX_INSTALL_DIR="$PWD/never" sh files/install.sh; then echo 'a changed download was accepted'; exit 1; fi
           test ! -e never/paradox
+      - name: Use it with the older Git of an older Linux
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          docker run --rm -v "$HOME/.local/bin:/app:ro" -v "$PWD/scripts:/scripts:ro" ubuntu:22.04 sh -ec '
+            apt-get update -qq && apt-get install -yqq git python3 >/dev/null
+            git --version
+            python3 /scripts/release_check.py /app/paradox'
       - name: Install and use it like a new user
         if: runner.os == 'Windows'
         shell: powershell

@@ -381,12 +381,58 @@ impl LoopStore {
         Ok(Some((commit.into(), self.commit_time(commit)?)))
     }
 
+    /// When `path` last changed up to `commit`. A merge counts at its own time,
+    /// because that is when the other branch's change arrived here.
+    fn last_change(&self, path: &str, commit: &str) -> Result<Option<i64>> {
+        let changed = |path: &str| -> Result<Option<i64>> {
+            let output = self.repo.git_offline(&[
+                "--literal-pathspecs",
+                "log",
+                "-1",
+                "--first-parent",
+                "--no-show-signature",
+                "--no-notes",
+                "--no-decorate",
+                "--no-patch",
+                "--no-color",
+                "--format=%ct",
+                commit,
+                "--",
+                path,
+            ])?;
+            let seconds = std::str::from_utf8(&output.stdout)?.trim();
+            if seconds.is_empty() {
+                return Ok(None);
+            }
+            seconds
+                .parse::<i64>()?
+                .checked_mul(1000)
+                .map(Some)
+                .context("commit time is out of range")
+        };
+        if let Some(time) = changed(path)? {
+            return Ok(Some(time));
+        }
+        let previous = self.repo.previous_path(path, commit)?;
+        if previous == path {
+            return Ok(None);
+        }
+        changed(&previous)
+    }
+
     fn at_time(&self, path: &str, at: i64, commit: &Option<(String, i64)>) -> Result<Version> {
         let record = self.loops(path)?.into_iter().find(|record| record.ts <= at);
-        if let Some(record) = record
-            && commit.as_ref().is_none_or(|(_, ts)| record.ts >= *ts)
-        {
-            return Ok(Version::from_loop(record));
+        if let Some(record) = record {
+            // Only a commit that changed this file can be newer than its save.
+            let newer = match commit {
+                Some((commit, ts)) if record.ts < *ts => self
+                    .last_change(path, commit)?
+                    .is_some_and(|changed| record.ts < changed),
+                _ => false,
+            };
+            if !newer {
+                return Ok(Version::from_loop(record));
+            }
         }
         if let Some((commit, ts)) = commit {
             return self.git_version(
