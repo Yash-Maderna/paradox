@@ -2,6 +2,7 @@ name: Verify browser UI against an existing build
 on: workflow_dispatch
 permissions:
   contents: read
+  actions: read
 jobs:
   format:
     runs-on: ubuntu-latest
@@ -66,6 +67,24 @@ jobs:
       - run: cargo build --release --locked -p paradox-cli
       - uses: actions/upload-artifact@v4
         with: { name: "program-${{ matrix.os }}", path: "target/release/paradox*" }
+      - uses: actions/download-artifact@v4
+        with: { name: "program-${{ matrix.os }}", path: before, run-id: 53206353941, github-token: "${{ github.token }}" }
+      - name: 3,000 files at once, before and after
+        run: |
+          x=; [ "$RUNNER_OS" = Windows ] && x=.exe; chmod +x before/paradox$x
+          git config --global user.name Tester; git config --global user.email tester@example.invalid
+          for round in 1 2; do for p in "$PWD/before/paradox$x" "$PWD/target/release/paradox$x"; do
+            d=$(mktemp -d); cd $d; git init -q; python -c "import pathlib
+          for i in range(3000): pathlib.Path(f'f{i}.ts').write_text(f'base {i}\n'*30)"
+            git add -A; git commit -qm one; "$p" loop
+            python -c "import pathlib
+          for i in range(3000): pathlib.Path(f'f{i}.ts').write_text(f'next {i}\n'*30)"
+            s=$(python -c 'import time;print(time.time())'); "$p" loop; python -c "import time;print('SPEED loop', round(time.time()-$s,1), 's', '$p'[-26:])"; "$p" loop --stats
+            "$p" watch --background; sleep 4; s=$(python -c 'import time;print(time.time())'); python -c "import pathlib
+          for i in range(3000): pathlib.Path(f'f{i}.ts').write_text(f'third {i}\n'*30)"
+            for t in $(seq 200); do n=$("$p" loop --stats | sed 's/loops=\([0-9]*\).*/\1/'); [ "$n" -ge 6000 ] && break; sleep 0.5; done
+            python -c "import time;print('SPEED watcher', round(time.time()-$s,1), 's', '$p'[-26:], '$n')"; "$p" watch --stop; cd - >/dev/null
+          done; done
       - name: Random use, four at a time
         env: { PYTHONUTF8: '1' }
         run: |
