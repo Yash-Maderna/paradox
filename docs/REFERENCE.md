@@ -1,40 +1,15 @@
 # Paradox: full reference
 
-A Rust Git wrapper that will add local per-file loops and a browser Git UI.
-Git remains the source of truth; every Git operation uses the installed Git binary.
+Paradox keeps saved versions of single files next to Git and shows a project in
+the browser. Git remains the source of truth; every Git operation uses the
+installed Git.
 
-**Development status: M1–M7 complete, including M4.5. Implementation stopped at M7.**
-The [core brief amendments](amendments-core.md) are complete and tested.
-The [M7 acceptance report](milestones/M7.md) records the fully green
-Windows/macOS/Linux run and exact local Windows browser verification.
-M8, M9 and S (future cloud-system exploration) remain pending for later.
-The [M6 report](milestones/M6.md) records its accepted UI integration.
-The [contention benchmark](../benchmarks/pending.csv) records approved burst handoff
-limits: macOS 100 ms (78.886042 ms observed) and Windows 400 ms (299.6146 ms
-observed, with a tighter 360.53752 ms ceiling), with stored-baseline protection.
-The Windows burst exception uses the owner's delegated practical choice after
-fresh-runner durable-write variance exceeded 200 ms; normal saves retain 100 ms.
-Initial observations were debug
-tests; CI gates release timing and keeps all debug functional checks. The 15 ms lock timeout
-and durable writes remain unchanged.
-Capture and contention timing run once per OS on fresh hosted runners using
-the exact precompiled release binaries, without preceding compiler or browser
-disk activity. These checks retain the existing limits and baseline ceilings;
-they do not use retries or majority voting.
-See the [M1 verification report](milestones/M1.md) for measured results.
-The [M2 verification report](milestones/M2.md) records capture tests and timing gates.
-The [M3 verification report](milestones/M3.md) records history, rewind and tracking validation.
-This build implements the dispatcher, loop capture, per-file history, compare,
-undoable rewind, pins, tracking, setup, editor/AI hooks and commit handling.
-Functional and terminal checks pass on all three OSes. Pass-through timing uses
-201 interleaved samples per executable in each of three assessments; two must
-exceed the existing ceiling to fail. OS limits and stored baselines are unchanged.
-See the [M4 report](milestones/M4.md) for the accepted boundary exception.
-The [M4.5 report](milestones/M4.5.md) records the complete three-OS rerun:
-functional, terminal, concurrency, performance, audit and ten-minute idle gates
-all passed. Idle watcher RSS was 9.54 MB on Linux, 13.45 MB on macOS and 7.47 MB
-on Windows, with near-zero CPU. No new threshold exception was needed there.
-The Git UI is implemented through M7. From M8, `paradox ui` now opens on
+**Status:** everything described here works and is tested on Linux, Windows and
+macOS. There is no release yet. How each part was accepted, with its measured
+results, is in the [milestone reports](milestones) and the
+[contention benchmark](../benchmarks/pending.csv).
+
+`paradox ui` opens on
 **Go back**: one file's saved versions as a timeline, compared with the file as
 it is now or with another version, going back with a confirmation and an undo,
 and keeping a version. The all-files timeline and `--at` in the browser remain.
@@ -43,8 +18,7 @@ problem when a changed tracked file has no saved copy after 15 seconds, or when
 neither `paradox init` nor a watcher covers the project. **Fix it** saves the
 current files and starts `paradox watch --background`, which stops when idle as
 usual. Looking at the page never saves or sets up anything by itself.
-This is suitable for a controlled Git-backed trial; full release
-hardening remains in M9. Do not alias `git` to this development build yet.
+Do not alias `git` to Paradox.
 
 ## Build on GitHub (preferred for this project)
 
@@ -204,7 +178,7 @@ IDs and message substrings select versions of the named file in the current
 worktree. Ambiguous messages fail with a request to use an ID. Relative times
 accept seconds, minutes, hours or days (`30s`, `10m`, `2h`, `1d`), using the newest
 known loop or committed version at/before that time. Only commits that changed
-the file count, so committing other files never hides a newer save. The list includes UTC
+the file count, so committing other files never hides a newer save. The list includes local
 timestamps, relative ages, kinds, pins, provenance and the HEAD baseline.
 `compare` uses a unified diff, with colors on a terminal; `NO_COLOR` disables them.
 M5's `timeline` picker lists tracked files with uncommitted changes or a net

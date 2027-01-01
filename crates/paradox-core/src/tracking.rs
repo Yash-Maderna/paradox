@@ -252,6 +252,27 @@ impl LoopStore {
         Ok(Some(changes.dirty))
     }
 
+    /// Why named files are not watched over after `track`.
+    pub fn not_added(&self, inputs: &[PathBuf]) -> Result<Vec<String>> {
+        let mut notes = Vec::new();
+        for input in inputs {
+            let Ok(path) = self.repo.relative(input) else {
+                continue;
+            };
+            let full = self.repo.root.join(&path);
+            let why = match fs::symlink_metadata(&full) {
+                Ok(meta) if meta.is_dir() => continue,
+                _ if self.repo.tracked(std::slice::from_ref(&path))?.contains(&path) => continue,
+                Err(_) => "there is no such file",
+                Ok(meta) if !meta.is_file() => "it is a link, not a normal file",
+                Ok(_) if self.denied(&path) => "its name looks like it holds passwords or keys",
+                Ok(_) => "a .gitignore rule leaves it out",
+            };
+            notes.push(format!("{path} was not added: {why}"));
+        }
+        Ok(notes)
+    }
+
     pub fn track_paths(&mut self, inputs: &[PathBuf], remove: bool) -> Result<usize> {
         ensure!(!inputs.is_empty(), "provide at least one path");
         let selected = inputs

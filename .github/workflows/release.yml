@@ -103,9 +103,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Add-Content files\paradox-windows-x64.zip 'changed'
           $env:PARADOX_INSTALL_DIR = "$PWD\never"
-          $refused = $false
-          try { & .\files\install.ps1 } catch { $refused = $true; Write-Host $_ }
-          if (-not $refused -or (Test-Path never\paradox.exe)) { throw 'a changed download was accepted' }
+          & .\files\install.ps1
+          if ($LASTEXITCODE -ne 1 -or (Test-Path never\paradox.exe)) { throw 'a changed download was accepted' }
           Stop-Process $server
   draft:
     needs: install

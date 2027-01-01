@@ -34,8 +34,8 @@ fi
 [ -n "$wanted" ] && [ "$wanted" = "$got" ] || stop "the download is damaged or was changed; nothing was installed"
 
 tar -xzf "$work/$file" -C "$work"
-mkdir -p "$into"
-cp "$work/paradox/paradox" "$into/.paradox-new"
+mkdir -p "$into" && cp "$work/paradox/paradox" "$into/.paradox-new" ||
+  stop "cannot write to $into; nothing was installed"
 chmod 755 "$into/.paradox-new"
 mv -f "$into/.paradox-new" "$into/paradox"
 mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/paradox"
@@ -43,7 +43,17 @@ cp "$work/paradox/LICENSE" "$work/paradox/THIRD_PARTY.txt" "${XDG_DATA_HOME:-$HO
 "$into/paradox" --help >/dev/null || stop "installed, but the program does not start on this computer"
 echo "Paradox is installed: $into/paradox"
 case ":$PATH:" in
-  *":$into:"*) echo "Next, in your project: paradox init" ;;
-  *) echo "Add this line to your shell profile, then open a new terminal:"
-     echo "  export PATH=\"$into:\$PATH\"" ;;
+  *":$into:"*)
+    first=$(command -v paradox || :)
+    [ "$first" = "$into/paradox" ] || echo "Another paradox comes first and would be used instead: $first"
+    echo "Next, in your project: paradox init" ;;
+  *)
+    case "${SHELL:-}" in
+      */zsh) profile='~/.zshrc' ;;
+      */bash) profile='~/.bashrc' ;;
+      *) profile='~/.profile' ;;
+    esac
+    echo "Your terminal cannot find it yet. Run this line once, then open a new terminal:"
+    echo "  echo 'export PATH=\"$into:\$PATH\"' >> $profile"
+    echo "Then, in your project: paradox init" ;;
 esac
