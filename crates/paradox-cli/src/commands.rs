@@ -441,7 +441,9 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
                 let before = std::fs::read(&full).ok();
                 if let Err(error) = store.rewind_file(&file, &version) {
                     // A wrong name is the better reason than a wrong number.
-                    known(&store, &store.repo.relative(&file)?)?;
+                    if error.to_string().contains("has no version") {
+                        known(&store, &store.repo.relative(&file)?)?;
+                    }
                     return Err(error);
                 }
                 if std::fs::read(&full).ok() == before {
