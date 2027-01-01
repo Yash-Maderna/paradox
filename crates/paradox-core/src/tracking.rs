@@ -266,7 +266,10 @@ impl LoopStore {
                 Err(_) => "there is no such file",
                 Ok(meta) if !meta.is_file() => "it is a link, not a normal file",
                 Ok(_) if self.denied(&path) => "its name looks like it holds passwords or keys",
-                Ok(_) => "a .gitignore rule leaves it out",
+                Ok(_) if self.repo.git(&["check-ignore", "-q", "--", &path]).is_ok() => {
+                    "a .gitignore rule leaves it out"
+                }
+                Ok(_) => "Git does not list it as a new file here",
             };
             notes.push(format!("{path} was not added: {why}"));
         }

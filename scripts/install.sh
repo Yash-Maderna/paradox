@@ -48,12 +48,14 @@ case ":$PATH:" in
     [ "$first" = "$into/paradox" ] || echo "Another paradox comes first and would be used instead: $first"
     echo "Next, in your project: paradox init" ;;
   *)
+    line="echo 'export PATH=\"$into:\$PATH\"' >>"
     case "${SHELL:-}" in
+      */fish) line="fish_add_path \"$into\"" profile= ;;
       */zsh) profile='~/.zshrc' ;;
-      */bash) profile='~/.bashrc' ;;
+      */bash) if [ $system = macos ]; then profile='~/.bash_profile'; else profile='~/.bashrc'; fi ;;
       *) profile='~/.profile' ;;
     esac
     echo "Your terminal cannot find it yet. Run this line once, then open a new terminal:"
-    echo "  echo 'export PATH=\"$into:\$PATH\"' >> $profile"
+    echo "  $line $profile"
     echo "Then, in your project: paradox init" ;;
 esac

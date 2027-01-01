@@ -556,13 +556,15 @@ fn init_does_not_make_a_second_project_inside_a_damaged_one() {
     let root = root.path();
     fs::create_dir(root.join("sub")).unwrap();
     fs::write(root.join(".git/HEAD"), "").unwrap();
-    let output = px(&root.join("sub"), &["init"]);
-    assert!(!output.status.success());
-    assert!(
-        errors(&output).contains("Git cannot open"),
-        "{}",
-        errors(&output)
-    );
+    for args in [vec!["init"], vec!["init", "."], vec!["init", "-b", "main"]] {
+        let output = px(&root.join("sub"), &args);
+        assert!(!output.status.success());
+        assert!(
+            errors(&output).contains("Git cannot open"),
+            "{}",
+            errors(&output)
+        );
+    }
     assert!(!root.join("sub/.git").exists());
 }
 

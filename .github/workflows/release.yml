@@ -106,6 +106,7 @@ jobs:
           & .\files\install.ps1
           if ($LASTEXITCODE -ne 1 -or (Test-Path never\paradox.exe)) { throw 'a changed download was accepted' }
           Stop-Process $server
+          exit 0
   draft:
     needs: install
     if: github.ref_type == 'tag'

@@ -8,6 +8,18 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// A name as a person can type it into a terminal.
+pub fn typed(name: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/\\._-:".contains(c);
+    if name.chars().all(plain) && (cfg!(windows) || !name.contains('\\')) {
+        name.to_owned()
+    } else if cfg!(windows) {
+        format!("\"{name}\"")
+    } else {
+        shell_quote(name)
+    }
+}
+
 pub fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
@@ -619,10 +631,15 @@ pub fn install(repo: Repo, exe: &Path) -> Result<()> {
     }
     // An earlier version entered the same command without leaving out names
     // that a shell would run. Ours is replaced, not joined by a second one.
-    let mut old = additions[0].value.clone();
-    old["match"] = json!(".*");
-    if let Some(at) = manifest.edits.iter().position(|edit| edit.value == old) {
-        edit_config(repo, &manifest.edits[at], true)?;
+    // A cloned or moved project has the entry, but no record of it here.
+    let [mut old, ..] = crate::setup::additions();
+    old.value["match"] = json!(".*");
+    let recorded = manifest
+        .edits
+        .iter()
+        .position(|edit| edit.value == old.value);
+    edit_config(repo, recorded.map_or(&old, |at| &manifest.edits[at]), true)?;
+    if let Some(at) = recorded {
         manifest.edits.remove(at);
         save_manifest(&store, &manifest)?;
     }
