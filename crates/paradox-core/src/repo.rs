@@ -272,12 +272,7 @@ impl Repo {
             String::from_utf8_lossy(&head.stderr)
         );
         let head = std::str::from_utf8(&head.stdout)?.trim();
-        let commits = self.git_offline(&[
-            "rev-list",
-            "--first-parent",
-            "--max-count=4",
-            head,
-        ])?;
+        let commits = self.git_offline(&["rev-list", "--first-parent", "--max-count=4", head])?;
         let boundary = std::str::from_utf8(&commits.stdout)?
             .lines()
             .last()
