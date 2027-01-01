@@ -94,7 +94,7 @@ jobs:
           python -m venv "$RUNNER_TEMP/v" 2>/dev/null || python3 -m venv "$RUNNER_TEMP/v"; py="$RUNNER_TEMP/v/bin/python"; [ "$RUNNER_OS" = Windows ] && py="$RUNNER_TEMP/v/Scripts/python"
           "$py" -m pip -q install zstandard blake3
           if [ "$RUNNER_OS" = macOS ]; then echo "=== the version before"; PARADOX="$PWD/before/paradox" "$py" .github/power/many.py order || true; echo "=== now"; fi
-          PARADOX="$PWD/target/release/paradox$x" "$py" .github/power/many.py
+          SEED=8 PARADOX="$PWD/target/release/paradox$x" "$py" .github/power/many.py
       - name: Random use, four at a time
         env: { PYTHONUTF8: '1' }
         run: |
