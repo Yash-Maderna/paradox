@@ -120,7 +120,7 @@ pub fn overview(repo: Repo) -> Result<Value> {
             "files": [], "commands": []
         }));
     }
-    let watching = crate::watch::status(&repo)?.is_some();
+    let watching = crate::watch::status(&repo)?.is_some_and(|state| state.covers(&repo));
     let store = open(repo)?;
     let installed = store
         .repo
@@ -308,7 +308,14 @@ pub fn protect(repo: Repo, executable: &std::path::Path) -> Result<Value> {
         let mut store = LoopStore::open(repo.clone())?;
         store.capture(&[])?;
     }
-    if crate::watch::status(&repo)?.is_none() {
+    let session = crate::watch::status(&repo)?;
+    if let Some(other) = session.as_ref().filter(|state| !state.covers(&repo)) {
+        anyhow::bail!(
+            "Paradox is already watching another worktree of this repository: {}. Stop it there first",
+            other.root.display()
+        );
+    }
+    if session.is_none() {
         let mut command = std::process::Command::new(executable);
         command
             .arg("-C")

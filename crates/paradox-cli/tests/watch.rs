@@ -390,7 +390,7 @@ fn bulk_promotes_previously_settled_watcher_saves_and_keeps_latest_content() {
         let scans: i64 = current
             .index
             .query_row(
-                "SELECT COUNT(*) FROM loops WHERE kind='scan' AND message='bulk change'",
+                "SELECT COUNT(DISTINCT path) FROM loops WHERE kind='scan' AND message='bulk change'",
                 [],
                 |r| r.get(0),
             )
@@ -422,7 +422,7 @@ fn bulk_promotes_previously_settled_watcher_saves_and_keeps_latest_content() {
         store
             .index
             .query_row(
-                "SELECT MAX(n) FROM (SELECT COUNT(*) n FROM loops WHERE kind='scan' GROUP BY path)",
+                "SELECT MAX(n) FROM (SELECT COUNT(*) n FROM loops WHERE kind='scan' AND path<>'src/0.ts' GROUP BY path)",
                 [],
                 |r| r.get::<_, i64>(0)
             )
@@ -441,7 +441,105 @@ fn bulk_promotes_previously_settled_watcher_saves_and_keeps_latest_content() {
         store.blobs.get(&saved[0].blob_hash).unwrap(),
         latest.as_bytes()
     );
+    // What was kept before the burst may be somebody's only copy.
+    assert!(saved.iter().any(|row| {
+        store
+            .blobs
+            .get(&row.blob_hash)
+            .is_ok_and(|bytes| bytes.ends_with(b"first\n"))
+    }));
     drop(store);
+    watch.stop();
+}
+
+fn has_copy(root: &Path, file: &str, wanted: &[u8]) -> bool {
+    let store = store(root);
+    store.loops(file).unwrap().iter().any(|row| {
+        store
+            .blobs
+            .get(&row.blob_hash)
+            .is_ok_and(|bytes| bytes == wanted)
+    })
+}
+
+#[test]
+fn a_file_that_never_rests_does_not_stop_other_saves_after_a_bulk_change() {
+    let temp = fixture(60);
+    let root = temp.path();
+    let mut watch = Session::start(root);
+    for i in 0..60 {
+        fs::write(root.join(format!("src/{i}.ts")), "all at once\n").unwrap();
+    }
+    fs::write(root.join("src/5.ts"), "other work\n").unwrap();
+    let begun = Instant::now();
+    let mut line = 0;
+    while !has_copy(root, "src/5.ts", b"other work\n") {
+        line += 1;
+        fs::write(root.join("src/1.ts"), format!("log line {line}\n")).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(begun.elapsed() < Duration::from_secs(40), "nothing was kept");
+    }
+    watch.stop();
+}
+
+#[test]
+fn a_folder_that_was_removed_and_came_back_is_watched_again() {
+    let temp = fixture(3);
+    let root = temp.path();
+    let mut watch = Session::start(root);
+    fs::remove_dir_all(root.join("src")).unwrap();
+    git(root, &["checkout", "-q", "--", "src"]);
+    std::thread::sleep(Duration::from_secs(1));
+    fs::write(root.join("src/1.ts"), "mine\n").unwrap();
+    wait_for(|| has_copy(root, "src/1.ts", b"mine\n"));
+    watch.stop();
+}
+
+#[test]
+fn stopping_keeps_what_was_saved_just_before() {
+    let temp = fixture(60);
+    let root = temp.path();
+    let mut watch = Session::start(root);
+    for i in 0..60 {
+        fs::write(root.join(format!("src/{i}.ts")), format!("last {i}\n")).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(700));
+    watch.stop();
+    for i in [0, 30, 59] {
+        let wanted = format!("last {i}\n");
+        assert!(has_copy(root, &format!("src/{i}.ts"), wanted.as_bytes()));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_moved_project_ends_the_watch_instead_of_pretending() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = fixture(1);
+    let root = temp.path().join("moved");
+    px(project.path(), &["watch", "--background"]);
+    fs::rename(project.path(), &root).unwrap();
+    wait_for(|| px(&root, &["watch", "--status"]).contains("not running"));
+    px(&root, &["watch", "--background"]);
+    fs::write(root.join("src/0.ts"), "after the move\n").unwrap();
+    wait_for(|| has_copy(&root, "src/0.ts", b"after the move\n"));
+    px(&root, &["watch", "--stop"]);
+    wait_for(|| px(&root, &["watch", "--status"]).contains("not running"));
+}
+
+#[test]
+fn another_worktree_is_not_said_to_be_watched() {
+    let temp = fixture(1);
+    let root = temp.path();
+    let other = tempfile::tempdir().unwrap();
+    let other = other.path().join("other");
+    git(
+        root,
+        &["worktree", "add", "-q", other.to_str().unwrap(), "-b", "b"],
+    );
+    let mut watch = Session::start(root);
+    assert!(px(root, &["watch", "--status"]).starts_with("running"));
+    assert!(px(&other, &["watch", "--status"]).starts_with("not running here"));
     watch.stop();
 }
 

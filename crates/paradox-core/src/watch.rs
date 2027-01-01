@@ -22,6 +22,19 @@ pub struct Status {
     pub loops_created: u64,
     pub tracked_files: usize,
     pub idle_minutes: u64,
+    /// The folder being watched; other worktrees share the same store.
+    #[serde(default)]
+    pub root: PathBuf,
+    /// Folders the system refused to watch.
+    #[serde(default)]
+    pub uncovered: usize,
+}
+
+impl Status {
+    /// Whether this session really looks after the given folder.
+    pub fn covers(&self, repo: &Repo) -> bool {
+        self.root.as_os_str().is_empty() || normalized(&self.root) == normalized(&repo.root)
+    }
 }
 
 enum Message {
@@ -61,6 +74,25 @@ fn open_lock(repo: &Repo) -> Result<File> {
         .read(true)
         .write(true)
         .open(path)?)
+}
+
+/// The project was renamed, moved or deleted: these paths now lead nowhere, or
+/// to another store than the one this session has locked.
+fn project_is_gone(repo: &Repo, lock: &File) -> bool {
+    let Ok(there) = fs::metadata(lock_path(repo)) else {
+        return true;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        lock.metadata()
+            .is_ok_and(|ours| (ours.dev(), ours.ino()) != (there.dev(), there.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (there, lock);
+        false
+    }
 }
 
 fn read_status(repo: &Repo) -> Result<Status> {
@@ -329,6 +361,27 @@ impl TrackedPaths {
         self.arena.split_terminator('\0')
     }
 
+    /// The files inside one folder; an empty name means the whole project.
+    fn inside<'a>(&'a self, folder: &str) -> impl Iterator<Item = &'a str> + 'a {
+        let prefix = if folder.is_empty() {
+            String::new()
+        } else {
+            format!("{folder}/")
+        };
+        let (mut left, mut right) = (0, self.len());
+        while left < right {
+            let middle = left + (right - left) / 2;
+            if self.path_at(middle) < prefix.as_str() {
+                left = middle + 1;
+            } else {
+                right = middle;
+            }
+        }
+        (left..self.len())
+            .map(|index| self.path_at(index))
+            .take_while(move |path| path.starts_with(&prefix))
+    }
+
     fn difference<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = &'a str> + 'a {
         self.iter().filter(move |path| !other.contains(path))
     }
@@ -339,6 +392,20 @@ struct Coverage {
     watched: BTreeSet<PathBuf>,
     index: PathBuf,
     root: PathBuf,
+    uncovered: usize,
+}
+
+/// Every folder on the way to a file: removing any of them ends its watch.
+fn folders<'a>(files: impl Iterator<Item = &'a str>) -> BTreeSet<&'a Path> {
+    let mut found = BTreeSet::new();
+    for file in files {
+        for folder in Path::new(file).ancestors().skip(1) {
+            if !found.insert(folder) {
+                break;
+            }
+        }
+    }
+    found
 }
 
 impl Coverage {
@@ -351,7 +418,45 @@ impl Coverage {
                 std::str::from_utf8(&index.stdout)?.trim_end_matches(['\r', '\n']),
             ),
             root: normalized(&repo.root),
+            uncovered: 0,
         })
+    }
+
+    /// The system's watch belongs to the folder itself, not to its name. When a
+    /// folder with tracked files came back, watch the new one. Returns its name.
+    fn rewatch(&mut self, path: &Path, watcher: &mut RecommendedWatcher) -> Option<String> {
+        let relative = path.strip_prefix(&self.root).ok()?.to_str()?;
+        #[cfg(windows)]
+        let relative = relative.replace('\\', "/");
+        #[cfg(not(windows))]
+        let relative = relative.to_owned();
+        if relative.is_empty() || self.files.inside(&relative).next().is_none() {
+            return None;
+        }
+        let lost: Vec<_> = self
+            .watched
+            .iter()
+            .filter(|watched| watched.starts_with(path))
+            .cloned()
+            .collect();
+        for folder in lost {
+            let _ = watcher.unwatch(&folder);
+            self.watched.remove(&folder);
+        }
+        let wanted: Vec<_> = folders(self.files.inside(&relative))
+            .into_iter()
+            .filter(|folder| folder.starts_with(&relative))
+            .filter_map(|folder| self.directory(folder))
+            .collect();
+        for folder in wanted {
+            if watcher
+                .watch(&folder, RecursiveMode::NonRecursive)
+                .is_ok()
+            {
+                self.watched.insert(folder);
+            }
+        }
+        Some(relative)
     }
 
     fn directory(&self, relative: &Path) -> Option<PathBuf> {
@@ -370,11 +475,8 @@ impl Coverage {
         .into_iter()
         .map(|p| normalized(&p))
         .collect();
-        let parents: BTreeSet<_> = files
-            .iter()
-            .filter_map(|name| Path::new(name).parent())
-            .collect();
-        let mut directories: BTreeSet<_> = parents
+        let mut uncovered = 0;
+        let mut directories: BTreeSet<_> = folders(files.iter())
             .into_iter()
             .filter_map(|parent| self.directory(parent))
             .collect();
@@ -388,6 +490,7 @@ impl Coverage {
                         .skip(available)
                         .map(|p| p.display().to_string())
                         .collect();
+                    uncovered += omitted.len();
                     directories = directories.into_iter().take(available).collect();
                     eprintln!(
                         "Paradox watch: inotify limit {limit}; these directories are NOT covered: {}. Raise fs.inotify.max_user_watches with sysctl (for example sudo sysctl fs.inotify.max_user_watches=524288).",
@@ -412,6 +515,7 @@ impl Coverage {
                     active.insert(path.clone());
                 }
                 Err(error) => {
+                    uncovered += 1;
                     let warning = format!(
                         "watch coverage missing {}: {error}; on Linux raise fs.inotify.max_user_watches",
                         path.display()
@@ -423,6 +527,7 @@ impl Coverage {
         }
         self.files = files;
         self.watched = active;
+        self.uncovered = uncovered;
         Ok(())
     }
 
@@ -537,6 +642,8 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
         loops_created: 0,
         tracked_files: coverage.files.len(),
         idle_minutes: config.watch_idle_minutes,
+        root: repo.root.clone(),
+        uncovered: coverage.uncovered,
     };
     // Reserve the stop mailbox while starting, so stopping never needs new
     // quota allocation even if subsequent loops fill the store.
@@ -568,44 +675,64 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
     let mut processed_time = Instant::now();
     let mut last_change = Instant::now();
     let mut bulk = false;
+    let mut stopping = false;
+    // After an error the files stay pending and are tried again, more slowly.
+    let mut failures = 0_u32;
+    let mut retry_at: Option<Instant> = None;
     let result = (|| -> Result<()> {
         loop {
             let clock = Instant::now();
             if let Some(threshold) = bulk_started.take() {
-                bulk_owned.extend(
-                    owned_recent
+                // Saves kept before the burst are relabelled but never removed:
+                // they can be the only copy of what somebody just wrote.
+                let promoted: Vec<_> = owned_recent
                         .drain(..)
                         .filter(|(_, _, event)| {
                             threshold.saturating_duration_since(*event) <= Duration::from_secs(2)
                         })
-                        .map(|(id, path, _)| (id, path)),
-                );
+                        .map(|(id, path, _)| (id, path))
+                        .collect();
                 if let Err(error) = LoopStore::open(repo.clone())
-                    .and_then(|mut store| store.classify_watch_bulk(&bulk_owned, false))
+                    .and_then(|mut store| store.classify_watch_bulk(&promoted, false))
                 {
                     log_at(&repo.store, &format!("watch bulk promotion: {error:#}"));
                 }
             }
-            let file_due = |&(_, last): &(Instant, Instant)| last + Duration::from_millis(300);
-            let batch_due = if bulk && !pending.is_empty() {
-                Some(last_change + Duration::from_secs(2))
+            // Something that never stops changing must not postpone every copy.
+            let file_due = |&(first, last): &(Instant, Instant)| {
+                (last + Duration::from_millis(300)).min(first + Duration::from_secs(5))
+            };
+            let batch_due = if pending.is_empty() {
+                None
+            } else if stopping {
+                Some(clock)
+            } else if bulk {
+                let first = pending.values().map(|times| times.0).min();
+                let latest = first.unwrap_or(last_change) + Duration::from_secs(8);
+                Some((last_change + Duration::from_secs(2)).min(latest))
             } else {
                 pending.values().map(file_due).min()
-            };
+            }
+            .map(|due| retry_at.filter(|_| !stopping).map_or(due, |at| due.max(at)));
+            if stopping && pending.is_empty() {
+                break;
+            }
             // Ordinary saves capture immediately after their own 300 ms
             // debounce. A later bulk threshold reclassifies only our proven
             // insertions, without delaying or merging ordinary settled saves.
             if batch_due.is_some_and(|due| clock >= due) {
                 let eligible: HashSet<_> = pending
                     .iter()
-                    .filter(|(_, times)| bulk || clock >= file_due(times))
+                    .filter(|(_, times)| bulk || stopping || clock >= file_due(times))
                     .map(|(name, _)| name.clone())
                     .collect();
                 let mut selected = eligible.clone();
                 // Ignore rules may change without an index update.
+                let mut failed = false;
                 if let Err(error) = remove_ignored(&repo, &mut selected) {
                     log_at(&repo.store, &format!("watch ignore check: {error:#}"));
                     selected.clear();
+                    failed = true;
                 }
                 let paths: Vec<_> = selected.iter().map(|name| repo.root.join(name)).collect();
                 if bulk {
@@ -617,17 +744,16 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         ),
                     );
                 }
-                let result = if paths.is_empty() {
-                    Ok(crate::store::WatchCapture {
-                        report: crate::store::CaptureReport::default(),
-                        created: Vec::new(),
-                    })
-                } else {
-                    Repo::discover(&repo.globals)
+                // In groups, so a commit or an editor is not kept waiting until
+                // thousands of files are done.
+                for (number, group) in paths.chunks(50).enumerate() {
+                    if number > 0 {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    let result = Repo::discover(&repo.globals)
                         .and_then(LoopStore::open)
-                        .and_then(|mut store| store.capture_watch(&paths, bulk))
-                };
-                match result {
+                        .and_then(|mut store| store.capture_watch(group, bulk));
+                    match result {
                     Ok(capture) => {
                         state.loops_created += capture.report.saved as u64;
                         if bulk {
@@ -640,10 +766,26 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                             ));
                         }
                     }
-                    Err(error) => log_at(&repo.store, &format!("watch capture: {error:#}")),
+                        Err(error) => {
+                            log_at(&repo.store, &format!("watch capture: {error:#}"));
+                            failed = true;
+                            break;
+                        }
+                    }
                 }
-                for name in eligible {
-                    pending.remove(&name);
+                if failed && !stopping && failures < 12 {
+                    failures += 1;
+                    let wait = Duration::from_millis(250 << failures.min(7));
+                    retry_at = Some(Instant::now() + wait);
+                } else {
+                    if failed {
+                        log_at(&repo.store, "watch capture: gave up on the waiting files");
+                    }
+                    failures = 0;
+                    retry_at = None;
+                    for name in eligible {
+                        pending.remove(&name);
+                    }
                 }
                 if bulk {
                     if let Err(error) = LoopStore::open(repo.clone())
@@ -667,7 +809,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
             let deadline = batch_due.into_iter().chain(idle_due).min();
             let timeout = deadline.map(|time| time.saturating_duration_since(clock));
             match receive(&receiver, timeout)? {
-                Some(Message::Stop) => break,
+                Some(Message::Stop) => stopping = true,
                 Some(Message::Event(Err(error), _)) => {
                     log_at(&repo.store, &format!("watch native event: {error}"));
                 }
@@ -675,7 +817,25 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     if matches!(event.kind, EventKind::Access(_)) {
                         continue;
                     }
+                    if project_is_gone(&repo, &lock) {
+                        println!("Paradox watch: the project folder was moved or removed");
+                        return Ok(());
+                    }
                     let mut refresh = false;
+                    // Folders whose files have to be looked at again. The
+                    // system says when it had to drop events: look at all.
+                    let mut again: Vec<String> = Vec::new();
+                    if event.need_rescan() {
+                        log_at(&repo.store, "watch: events were lost; checking every file");
+                        again.push(String::new());
+                    }
+                    let folder_event = matches!(
+                        event.kind,
+                        EventKind::Any
+                            | EventKind::Create(_)
+                            | EventKind::Remove(_)
+                            | EventKind::Modify(notify::event::ModifyKind::Name(_))
+                    );
                     for path in &event.paths {
                         let parent = path.parent().map(normalized);
                         let normalized_path = parent
@@ -685,7 +845,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                             if fs::read_to_string(stop_path(&repo))
                                 .is_ok_and(|s| s == state.session)
                             {
-                                return Ok(());
+                                stopping = true;
                             }
                             continue;
                         }
@@ -699,6 +859,11 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         }
                         if path.file_name().is_some_and(|name| name == ".gitignore") {
                             refresh = true;
+                        }
+                        if folder_event
+                            && let Some(folder) = coverage.rewatch(&normalized_path, &mut watcher)
+                        {
+                            again.push(folder);
                         }
                         if let Some(name) = coverage.relative(path) {
                             let clock = event_time;
@@ -729,6 +894,20 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                                 bulk = true;
                                 bulk_started = Some(processed_time);
                             }
+                        }
+                    }
+                    for folder in again {
+                        processed_time = processed_time.max(event_time);
+                        last_change = last_change.max(event_time);
+                        for name in coverage.files.inside(&folder) {
+                            pending
+                                .entry(name.to_owned())
+                                .or_insert((event_time, event_time));
+                            recent.insert(name.to_owned(), event_time);
+                        }
+                        if recent.len() > 50 && !bulk {
+                            bulk = true;
+                            bulk_started = Some(processed_time);
                         }
                     }
                     if refresh {
@@ -779,6 +958,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                             }
                         }
                         state.tracked_files = coverage.files.len();
+                        state.uncovered = coverage.uncovered;
                         if let Err(error) = persist_status(&repo, &state) {
                             log_at(&repo.store, &format!("watch status: {error:#}"));
                         }
@@ -812,12 +992,23 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
 pub fn wait_started(repo: &Repo, token: &str, launch: impl FnOnce() -> Result<()>) -> Result<()> {
     let (sender, receiver) = mpsc::channel();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
-        let _ = sender.send(event);
+        // Reading the status file is an event too and would wake us forever.
+        if !matches!(&event, Ok(event) if matches!(event.kind, EventKind::Access(_))) {
+            let _ = sender.send(event);
+        }
     })?;
     watcher.watch(&repo.store, RecursiveMode::NonRecursive)?;
     launch()?;
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let begun = Instant::now();
+    let deadline = begun + Duration::from_secs(15);
     loop {
+        // Another start was quicker. Its predecessor's file can still be there
+        // for a moment, so do not judge too early.
+        ensure!(
+            begun.elapsed() < Duration::from_secs(1)
+                || !status(repo).is_ok_and(|state| state.is_some_and(|s| s.session != token)),
+            "Paradox watch is already running in this repository"
+        );
         if let Ok(state) = read_status(repo)
             && state.session == token
         {
@@ -828,9 +1019,11 @@ pub fn wait_started(repo: &Repo, token: &str, launch: impl FnOnce() -> Result<()
             !remaining.is_zero(),
             "watch background startup timed out; see <git-common-dir>/paradox/watch-output.log"
         );
-        receiver.recv_timeout(remaining).context(
-            "watch background startup timed out; see <git-common-dir>/paradox/watch-output.log",
-        )??;
+        match receiver.recv_timeout(remaining.min(Duration::from_secs(1))) {
+            Ok(event) => drop(event?),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(error) => return Err(error.into()),
+        }
     }
 }
 
