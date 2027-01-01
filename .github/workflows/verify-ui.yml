@@ -49,6 +49,8 @@ jobs:
       - uses: ./.github/actions/frontend
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release --locked -p paradox-cli
+      - uses: actions/upload-artifact@v4
+        with: { name: "program-${{ matrix.os }}", path: "target/release/paradox*" }
       - name: Random use, four at a time
         env: { PYTHONUTF8: '1' }
         run: |
