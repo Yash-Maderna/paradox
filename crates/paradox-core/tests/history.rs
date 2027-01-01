@@ -1154,3 +1154,80 @@ fn worktrees_keep_their_own_copies_when_copied_or_replaced() {
             .all(|row| row.id != id)
     );
 }
+
+#[test]
+fn undo_on_a_new_file_never_brings_back_the_file_that_had_its_name() {
+    let root = fixture();
+    let path = root.path();
+    let text = "one\ntwo\nthree\nfour\nfive\nsix\n";
+    fs::write(path.join("b.ts"), text).unwrap();
+    git(path, &["commit", "-qam", "long"]);
+    let mut store = open(path);
+    save(&mut store, "b.ts", format!("{text}more\n").as_bytes());
+    store.rewind_file(Path::new("b.ts"), "HEAD").unwrap();
+    git(path, &["mv", "b.ts", "c.ts"]);
+    store.capture(&[]).unwrap();
+    git(path, &["commit", "-qm", "moved"]);
+    fs::write(path.join("b.ts"), "brand new\n").unwrap();
+    git(path, &["add", "b.ts"]);
+    store.capture(&[]).unwrap();
+    assert!(store.rewind_file(Path::new("b.ts"), "undo").is_err());
+    assert_eq!(fs::read(path.join("b.ts")).unwrap(), b"brand new\n");
+    store.rewind_file(Path::new("c.ts"), "undo").unwrap();
+    assert_eq!(
+        fs::read_to_string(path.join("c.ts")).unwrap(),
+        format!("{text}more\n")
+    );
+}
+
+#[test]
+fn two_renames_without_a_commit_keep_all_copies() {
+    let root = fixture();
+    let path = root.path();
+    let text = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
+    fs::write(path.join("a.ts"), text).unwrap();
+    git(path, &["commit", "-qam", "long"]);
+    let mut store = open(path);
+    let first = save(&mut store, "a.ts", format!("{text}0\n").as_bytes());
+    git(path, &["mv", "a.ts", "m.ts"]);
+    let second = save(&mut store, "m.ts", format!("{text}1\n").as_bytes());
+    git(path, &["mv", "m.ts", "n.ts"]);
+    let third = save(&mut store, "n.ts", format!("{text}2\n").as_bytes());
+    let ids: Vec<_> = store
+        .loops("n.ts")
+        .unwrap()
+        .iter()
+        .map(|row| row.id)
+        .collect();
+    for id in [first, second, third] {
+        assert!(ids.contains(&id), "{id} is not in {ids:?}");
+    }
+}
+
+#[test]
+fn a_new_worktree_at_the_old_place_does_not_take_the_moved_ones_copies() {
+    for new_one_first in [true, false] {
+        let root = fixture();
+        let place = tempfile::tempdir().unwrap();
+        let (a, b) = (place.path().join("a"), place.path().join("b"));
+        let (a_text, b_text) = (a.to_str().unwrap(), b.to_str().unwrap());
+        git(root.path(), &["worktree", "add", "-qb", "one", a_text]);
+        let id = save(&mut open(&a), "a.ts", b"branch one\n");
+        git(root.path(), &["worktree", "move", a_text, b_text]);
+        git(root.path(), &["worktree", "add", "-qb", "two", a_text]);
+        let has = |path: &Path| {
+            open(path)
+                .loops("a.ts")
+                .unwrap()
+                .iter()
+                .any(|row| row.id == id)
+        };
+        for _ in 0..2 {
+            if new_one_first {
+                assert!(!has(&a), "the new one took the copies");
+            }
+            assert!(has(&b), "the moved one lost its copies");
+            assert!(!has(&a), "the new one took the copies");
+        }
+    }
+}

@@ -3,7 +3,44 @@
 use crate::{blob::atomic_write, store::LoopStore};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
-use std::fs;
+use std::{fs, path::Path};
+
+/// Another worktree can stand at the old place after a move. Only one with the
+/// same Git folder is the original of a copy.
+fn uses_git_dir(root: &Path, git_dir: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(root.join(".git")) else {
+        return false;
+    };
+    let Some(path) = text.trim_end().strip_prefix("gitdir: ") else {
+        return false;
+    };
+    match (fs::canonicalize(root.join(path)), fs::canonicalize(git_dir)) {
+        (Ok(theirs), Ok(ours)) => theirs == ours,
+        _ => false,
+    }
+}
+
+/// Copies are kept by folder. If a folder was moved away and this is a new one
+/// at its old place, put the copies aside until Paradox runs in the moved one.
+fn put_aside(store: &LoopStore, key: &str) -> Result<()> {
+    let repo = &store.repo;
+    let others: Vec<String> = store
+        .index
+        .prepare("SELECT key FROM meta WHERE key LIKE 'place/%' AND key<>?1 AND value=?2")?
+        .query_map(params![key, repo.worktree], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for other in others {
+        let place = other.trim_start_matches("place/");
+        // A removed one has no folder any more and will not come back.
+        if repo.common.join(place).is_dir() {
+            let waiting = blake3::hash(format!("moved from {other} {}", repo.worktree).as_bytes())
+                .to_hex()
+                .to_string();
+            hand_over(store, Some(&repo.worktree), &waiting, &other)?;
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn adopt(store: &LoopStore) -> Result<()> {
     let repo = &store.repo;
@@ -34,7 +71,7 @@ pub(crate) fn adopt(store: &LoopStore) -> Result<()> {
             // A copied worktree. The original still works with its own copies.
             Ok(old)
                 if old != here
-                    && std::path::Path::new(&old).join(".git").exists()
+                    && uses_git_dir(Path::new(&old), &repo.git_dir)
                     && previous.as_deref() != Some(repo.worktree.as_str()) =>
             {
                 return Ok(());
@@ -51,46 +88,49 @@ pub(crate) fn adopt(store: &LoopStore) -> Result<()> {
     if previous.as_deref() == Some(repo.worktree.as_str()) {
         return Ok(());
     }
-    if let Some(old) = &previous {
+    put_aside(store, &key)?;
+    hand_over(store, previous.as_deref(), &repo.worktree, &key)
+}
+
+fn hand_over(store: &LoopStore, previous: Option<&str>, new: &str, key: &str) -> Result<()> {
+    let repo = &store.repo;
+    if let Some(old) = previous {
         // The files first: repeating them after a crash is harmless.
         for name in ["setup-hooks.json", "tracked.toml"] {
             let path = repo.store.join(name);
             crate::blob::reject_link(&path)?;
             if let Ok(text) = fs::read_to_string(&path)
-                && text.contains(old.as_str())
-                && !text.contains(repo.worktree.as_str())
+                && text.contains(old)
+                && !text.contains(new)
             {
-                atomic_write(&path, text.replace(old.as_str(), &repo.worktree).as_bytes())?;
+                atomic_write(&path, text.replace(old, new).as_bytes())?;
             }
         }
         // A rewind that was interrupted before the move.
         let writing = |id: &str| repo.store.join(format!("writing-{id}.toml"));
         if let Ok(text) = fs::read_to_string(writing(old)) {
-            atomic_write(
-                &writing(&repo.worktree),
-                text.replace(old.as_str(), &repo.worktree).as_bytes(),
-            )?;
+            atomic_write(&writing(new), text.replace(old, new).as_bytes())?;
             fs::remove_file(writing(old))?;
         }
         let setup = |id: &str| repo.store.join(format!("setup-{id}.json"));
-        if setup(old).is_file() && !setup(&repo.worktree).exists() {
-            fs::rename(setup(old), setup(&repo.worktree))?;
+        if setup(old).is_file() && !setup(new).exists() {
+            fs::rename(setup(old), setup(new))?;
         }
     }
     store.index.execute_batch("BEGIN IMMEDIATE")?;
     let result = (|| -> Result<()> {
-        if let Some(old) = &previous {
+        if let Some(old) = previous {
             store.index.execute(
                 "UPDATE loops SET worktree=?1 WHERE worktree=?2",
-                params![repo.worktree, old],
+                params![new, old],
             )?;
             for table in ["stat_cache", "tracked_cache"] {
                 store.index.execute(
                     &format!("DELETE FROM {table} WHERE worktree IN (?1,?2)"),
-                    params![repo.worktree, old],
+                    params![new, old],
                 )?;
             }
-            for id in [old, &repo.worktree] {
+            for id in [old, new] {
                 store.index.execute(
                     "DELETE FROM meta WHERE key IN (?1,?2)",
                     params![format!("rename_index/{id}"), format!("tracked_scan/{id}")],
@@ -99,7 +139,7 @@ pub(crate) fn adopt(store: &LoopStore) -> Result<()> {
         }
         store.index.execute(
             "INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            params![key, repo.worktree],
+            params![key, new],
         )?;
         Ok(())
     })();

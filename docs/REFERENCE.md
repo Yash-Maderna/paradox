@@ -153,6 +153,8 @@ means its tracked files and `.` the whole project. Repeated identical content is
 deduped, and a damaged or missing copy is written again when the same content comes
 back. Save errors are nonfatal and go to the bounded `<git-common-dir>/paradox/log`.
 
+`rewind FILE undo` never uses a copy that now belongs to another, renamed file.
+
 Copies belong to a working tree. They follow it when its folder is renamed or moved.
 
 On contention, `loop` tries the lock for 15 ms, writes a tiny pending path marker,
@@ -236,7 +238,9 @@ per worktree in `<git-common-dir>/paradox/tracked.toml`; unrelated new directori
 Existing loops remain available after untracking. Git-reported renames carry loop
 history to the new path, and back again when the rename is undone or the other
 branch still has the old name. Otherwise branch changes do not move loops; each
-loop retains its recorded commit SHA.
+loop retains its recorded commit SHA. A rename that plain Git commits before any
+Paradox command, hook or `paradox init` setup sees it is not followed: the earlier
+copies stay listed under the old name (`paradox loops OLD`).
 
 M3 migrates the M2 index transactionally while preserving IDs and blobs. Temporary
 rewind pins recover after a crash without clearing permanent user pins. A short
