@@ -1294,6 +1294,7 @@ dependencies = [
  "ctrlc",
  "fs2",
  "globset",
+ "icu_normalizer",
  "jsonc-parser",
  "notify",
  "proptest",

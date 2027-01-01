@@ -14,6 +14,8 @@ pub struct Repo {
     pub prefix: PathBuf,
     pub worktree: String,
     pub head: String,
+    /// Read this folder's own index, whatever a running commit hook says.
+    pub(crate) own_index: bool,
 }
 
 pub struct Changes {
@@ -41,6 +43,30 @@ fn rename_records(output: &[u8]) -> Result<Vec<(String, String)>> {
         }
     }
     Ok(renames)
+}
+
+/// Disks that see no difference between `Foo.ts` and `foo.ts`, or between two
+/// ways to write an accent. Git keeps the name it first saw.
+#[derive(Clone, Copy)]
+pub(crate) struct Loose {
+    case: bool,
+    accents: bool,
+}
+
+impl Loose {
+    /// The same for all spellings of one file.
+    pub(crate) fn key(self, path: &str) -> String {
+        let path = if self.accents {
+            icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(path)
+        } else {
+            path.into()
+        };
+        if self.case {
+            path.to_lowercase()
+        } else {
+            path.into_owned()
+        }
+    }
 }
 
 impl Repo {
@@ -132,6 +158,7 @@ impl Repo {
             prefix: PathBuf::from(lines[2]),
             worktree,
             head,
+            own_index: false,
         })
     }
 
@@ -143,7 +170,11 @@ impl Repo {
         all.push(format!("--git-dir={}", self.git_dir.display()).into());
         all.push(format!("--work-tree={}", self.root.display()).into());
         all.extend(args.iter().map(OsString::from));
-        crate::git::command(&all)
+        let mut command = crate::git::command(&all);
+        if self.own_index {
+            command.env_remove("GIT_INDEX_FILE");
+        }
+        command
     }
 
     pub fn git(&self, args: &[&str]) -> Result<Output> {
@@ -177,7 +208,7 @@ impl Repo {
     }
 
     pub fn index_signature(&self) -> Option<String> {
-        if std::env::var_os("GIT_INDEX_FILE").is_some() {
+        if !self.own_index && std::env::var_os("GIT_INDEX_FILE").is_some() {
             return None;
         }
         let meta = std::fs::metadata(self.git_dir.join("index")).ok()?;
@@ -314,7 +345,7 @@ impl Repo {
                     .match_indices('/')
                     .any(|(at, _)| chosen.contains(&path[..at]))
         };
-        let tracked: HashSet<String> = output
+        let mut tracked: HashSet<String> = output
             .stdout
             .split(|b| *b == 0)
             .filter(|p| !p.is_empty())
@@ -322,7 +353,81 @@ impl Repo {
             .filter(|path| wanted(path))
             .map(str::to_owned)
             .collect();
+        // What Git does not know by this spelling it may know by another.
+        let missing: Vec<_> = selected
+            .iter()
+            .filter(|path| !tracked.contains(*path) && !self.root.join(path).is_dir())
+            .collect();
+        if !missing.is_empty()
+            && let Some(loose) = self.loose()?
+        {
+            let keys: HashSet<_> = missing.iter().map(|path| loose.key(path)).collect();
+            let all = self.git(&["ls-files", "--cached", "-z"])?;
+            tracked.extend(
+                all.stdout
+                    .split(|byte| *byte == 0)
+                    .filter_map(|path| std::str::from_utf8(path).ok())
+                    .filter(|path| !path.is_empty() && keys.contains(&loose.key(path)))
+                    .map(str::to_owned),
+            );
+        }
         Ok(tracked)
+    }
+
+    /// How names are compared on this project's disk, `None` when exactly.
+    pub(crate) fn loose(&self) -> Result<Option<Loose>> {
+        let output = self
+            .background(&[
+                "config",
+                "--type=bool",
+                "--get-regexp",
+                r"^core\.(ignorecase|precomposeunicode)$",
+            ])
+            .output()?;
+        // The last word counts, as everywhere in Git's settings.
+        let text = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+        let on = |name: &str| {
+            text.lines()
+                .rev()
+                .find_map(|line| line.strip_prefix(name))
+                .is_some_and(|value| value.trim() == "true")
+        };
+        let loose = Loose {
+            case: on("core.ignorecase "),
+            accents: cfg!(target_os = "macos") && on("core.precomposeunicode "),
+        };
+        Ok((loose.case || loose.accents).then_some(loose))
+    }
+
+    /// The name Git knows a file by, when the disk spells it differently.
+    pub fn git_name(&self, path: String) -> Result<String> {
+        let found = self.git_tracked(std::slice::from_ref(&path))?;
+        if found.contains(&path) || self.root.join(&path).is_dir() {
+            return Ok(path);
+        }
+        let Some(loose) = self.loose()? else {
+            return Ok(path);
+        };
+        let key = loose.key(&path);
+        Ok(found
+            .into_iter()
+            .find(|name| loose.key(name) == key)
+            .unwrap_or(path))
+    }
+
+    /// Files whose changes Git was told not to look for.
+    pub(crate) fn hidden(&self) -> Result<Vec<String>> {
+        let output = self.git(&["ls-files", "--cached", "-v", "-z"])?;
+        Ok(output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|line| {
+                line.first()
+                    .is_some_and(|mark| mark.is_ascii_lowercase() || *mark == b'S')
+            })
+            .filter_map(|line| std::str::from_utf8(line.get(2..)?).ok())
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Root-relative tracked candidates, without discovering untracked files.

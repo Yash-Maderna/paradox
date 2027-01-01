@@ -1126,3 +1126,57 @@ fn a_background_session_survives_the_folder_it_was_started_in() {
     px(root, &["watch", "--stop"]);
     assert!(saved, "nothing was saved any more");
 }
+
+#[test]
+fn changes_from_before_the_start_are_saved_and_skipped_files_are_counted() {
+    let temp = fixture(2);
+    let root = temp.path();
+    fs::create_dir(root.join("build")).unwrap();
+    fs::write(root.join("build/kept.ts"), "base\n").unwrap();
+    git(root, &["add", "-f", "build/kept.ts"]);
+    git(root, &["commit", "-qm", "a tracked file in build"]);
+    fs::write(root.join("src/0.ts"), "//> before the start\nprecious\n").unwrap();
+    let mut watch = Session::start(root);
+    wait_for(|| count(root) == 1);
+    assert_eq!(
+        store(root).loops("src/0.ts").unwrap()[0].message,
+        "before the start"
+    );
+    let said = px(root, &["watch", "--status"]);
+    assert!(said.contains("Not watched: 1 tracked files"), "{said}");
+    watch.stop();
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn names_that_changed_only_in_case_stay_watched() {
+    let temp = fixture(1);
+    let root = temp.path();
+    fs::create_dir(root.join("Deep")).unwrap();
+    for name in ["Foo.ts", "Bar.ts", "Deep/in.ts", "Deep/on.ts"] {
+        fs::write(root.join(name), "base\n").unwrap();
+    }
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "names"]);
+    px(root, &["loop"]);
+    let saved = |name: &str, note: &str| {
+        store(root)
+            .loops(name)
+            .unwrap()
+            .iter()
+            .any(|copy| copy.message == note)
+    };
+    fs::rename(root.join("Foo.ts"), root.join("foo.ts")).unwrap();
+    let mut watch = Session::start(root);
+    std::thread::sleep(Duration::from_secs(3));
+    fs::write(root.join("foo.ts"), "//> renamed before\n1\n").unwrap();
+    wait_for(|| saved("Foo.ts", "renamed before"));
+    fs::rename(root.join("Bar.ts"), root.join("bar.ts")).unwrap();
+    fs::rename(root.join("Deep"), root.join("deep")).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    fs::write(root.join("bar.ts"), "//> renamed while watched\n2\n").unwrap();
+    wait_for(|| saved("Bar.ts", "renamed while watched"));
+    fs::write(root.join("deep/in.ts"), "//> in a renamed folder\n3\n").unwrap();
+    wait_for(|| saved("Deep/in.ts", "in a renamed folder"));
+    watch.stop();
+}

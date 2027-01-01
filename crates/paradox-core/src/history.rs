@@ -1085,7 +1085,7 @@ impl LoopStore {
             selector != "working",
             "choose a stored version to rewind to"
         );
-        let path = self.repo.relative(input)?;
+        let path = self.repo.git_name(self.repo.relative(input)?)?;
         self.refresh_git_changes()?;
         // Resolve immutable targets before a fallback scan can evict old data.
         let version = self.resolve(&path, selector)?;

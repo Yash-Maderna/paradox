@@ -97,10 +97,8 @@ fn capture(args: &[OsString], index: usize) {
         }
         if !options.files.is_empty() || (!options.gc && !options.stats) {
             let report = store.capture(&options.files)?;
-            if !options.files.is_empty() {
-                for note in store.not_kept(&options.files, &report)? {
-                    eprintln!("paradox loop: {note}");
-                }
+            for note in store.not_kept(&options.files, &report)? {
+                eprintln!("paradox loop: {note}");
             }
         }
         if options.gc {

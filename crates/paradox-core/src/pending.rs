@@ -13,6 +13,8 @@ use std::{
 };
 
 const LARGEST: usize = 65_536;
+/// How often a waiting save that fails is tried again, once for each later use.
+const TRIES: u32 = 20;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 fn unique() -> String {
     format!(
@@ -30,6 +32,8 @@ struct Pending {
     root: PathBuf,
     git_dir: PathBuf,
     files: Vec<PathBuf>,
+    #[serde(default)]
+    tries: u32,
 }
 
 pub fn enqueue(repo: &Repo, files: &[PathBuf]) -> Result<()> {
@@ -49,6 +53,7 @@ pub fn enqueue(repo: &Repo, files: &[PathBuf]) -> Result<()> {
         root: repo.root.clone(),
         git_dir: repo.git_dir.clone(),
         files: selected,
+        tries: 0,
     };
     let mut bytes = serde_json::to_vec(&marker)?;
     if bytes.len() > LARGEST {
@@ -77,7 +82,7 @@ fn drain(store: &mut LoopStore) -> Result<bool> {
         return Ok(false);
     }
     let pending = store.repo.store.join("pending");
-    let mut groups = std::collections::BTreeMap::<(PathBuf, PathBuf), Vec<PathBuf>>::new();
+    let mut groups = std::collections::BTreeMap::<(PathBuf, PathBuf), (Vec<PathBuf>, u32)>::new();
     let mut claimed = Vec::new();
     for entry in fs::read_dir(&pending)? {
         let entry = entry?;
@@ -100,7 +105,8 @@ fn drain(store: &mut LoopStore) -> Result<bool> {
         })();
         match parsed {
             Ok(marker) => {
-                let files = groups.entry((marker.root, marker.git_dir)).or_default();
+                let (files, tries) = groups.entry((marker.root, marker.git_dir)).or_default();
+                *tries = marker.tries.max(*tries);
                 // Empty means a requested tracked-set scan; never narrow it later.
                 if marker.files.is_empty() {
                     files.clear();
@@ -114,9 +120,10 @@ fn drain(store: &mut LoopStore) -> Result<bool> {
         claimed.push(target);
     }
     let original = store.repo.clone();
-    for ((root, git_dir), mut files) in groups {
-        let result = (|| -> Result<()> {
-            let repo = Repo::discover(&[
+    for ((root, git_dir), (mut files, tries)) in groups {
+        let wanted = files.clone();
+        let result = (|| -> Result<Vec<PathBuf>> {
+            let mut repo = Repo::discover(&[
                 "-C".into(),
                 root.as_os_str().to_owned(),
                 format!("--git-dir={}", git_dir.display()).into(),
@@ -126,6 +133,9 @@ fn drain(store: &mut LoopStore) -> Result<bool> {
                 repo.store == original.store,
                 "pending marker points outside the shared store"
             );
+            // A commit hook is told which index to use, but only for the
+            // folder that is being committed, not for another worktree.
+            repo.own_index = original.own_index || repo.git_dir != original.git_dir;
             for file in &files {
                 if !file.as_os_str().is_empty() {
                     ensure!(
@@ -141,11 +151,35 @@ fn drain(store: &mut LoopStore) -> Result<bool> {
             files.sort();
             files.dedup();
             store.repo = repo;
-            store.capture(&files)?;
-            Ok(())
+            let report = store.capture(&files)?;
+            Ok(report.missed.into_iter().map(PathBuf::from).collect())
         })();
-        if let Err(error) = result {
-            store.log(&format!("pending capture: {error:#}"));
+        let left = match result {
+            Ok(missed) => missed,
+            Err(error) => {
+                store.log(&format!("pending capture: {error:#}"));
+                wanted
+            }
+        };
+        // What could not be saved waits for the next use of the store. A
+        // folder that is gone has nothing left to save.
+        if !left.is_empty() && tries < TRIES && root.exists() {
+            let mut later = Pending {
+                root,
+                git_dir,
+                files: if left.iter().any(|file| file.as_os_str().is_empty()) {
+                    Vec::new()
+                } else {
+                    left
+                },
+                tries: tries + 1,
+            };
+            let mut bytes = serde_json::to_vec(&later)?;
+            if bytes.len() > LARGEST {
+                later.files.clear();
+                bytes = serde_json::to_vec(&later)?;
+            }
+            atomic_write(&pending.join(format!("{}.later", unique())), &bytes)?;
         }
     }
     store.repo = original;
@@ -157,8 +191,25 @@ fn drain(store: &mut LoopStore) -> Result<bool> {
     Ok(!claimed.is_empty())
 }
 
+/// Saves that failed earlier get another try, once for each use of the store.
+fn wake(store: &Path) -> Result<()> {
+    let pending = store.join("pending");
+    reject_link(&pending)?;
+    if !pending.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(pending)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "later") {
+            fs::rename(&path, path.with_extension("json"))?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn finish(store: &mut LoopStore) {
     let result = (|| -> Result<()> {
+        wake(&store.repo.store)?;
         loop {
             while drain(store)? {}
             // SQLite may delete its WAL/SHM files while its last connection
