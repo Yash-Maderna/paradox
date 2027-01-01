@@ -94,7 +94,7 @@ fn missed(store: &LoopStore) -> Result<usize> {
         let latest: Option<String> = store
             .index
             .query_row(
-                "SELECT blob_hash FROM loops WHERE worktree=?1 AND path=?2 ORDER BY ts DESC,id DESC LIMIT 1",
+                "SELECT blob_hash FROM loops WHERE worktree=?1 AND path=?2 ORDER BY +id DESC LIMIT 1",
                 params![store.repo.worktree, path],
                 |row| row.get(0),
             )

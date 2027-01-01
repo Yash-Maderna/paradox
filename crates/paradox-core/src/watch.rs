@@ -1034,6 +1034,16 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         let normalized_path = parent
                             .map(|p| p.join(path.file_name().unwrap_or_default()))
                             .unwrap_or_else(|| path.clone());
+                        // Somebody or something damaged it: write it anew.
+                        if normalized_path == normalized(&repo.store).join("watch.json")
+                            && state_path(&repo).exists()
+                            && read_status(&repo).is_err()
+                        {
+                            if let Err(error) = persist_status(&repo, &state) {
+                                log_at(&repo.store, &format!("watch status: {error:#}"));
+                            }
+                            continue;
+                        }
                         if normalized_path == normalized(&repo.store).join("watch.stop") {
                             if fs::read_to_string(stop_path(&repo))
                                 .is_ok_and(|s| s == state.session)

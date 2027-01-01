@@ -292,7 +292,7 @@ impl LoopStore {
     }
 
     pub fn loops(&self, path: &str) -> Result<Vec<Loop>> {
-        let mut statement = self.index.prepare("SELECT id,path,blob_hash,ts,message,auto_label,head_sha,pinned,size,kind,deleted,mode FROM loops WHERE worktree=?1 AND (path=?2 OR id IN (SELECT id FROM loop_names WHERE path=?2)) ORDER BY ts DESC,id DESC")?;
+        let mut statement = self.index.prepare("SELECT id,path,blob_hash,ts,message,auto_label,head_sha,pinned,size,kind,deleted,mode FROM loops WHERE worktree=?1 AND (path=?2 OR id IN (SELECT id FROM loop_names WHERE path=?2)) ORDER BY id DESC")?;
         Ok(statement
             .query_map(params![self.repo.worktree, path], |r| {
                 Ok(Loop {
@@ -735,7 +735,7 @@ impl LoopStore {
         Ok(self
             .index
             .query_row(
-                "SELECT blob_hash,deleted,EXISTS(SELECT 1 FROM meta WHERE key='restored/'||loops.id) FROM loops WHERE worktree=?1 AND path=?2 ORDER BY ts DESC,id DESC LIMIT 1",
+                "SELECT blob_hash,deleted,EXISTS(SELECT 1 FROM meta WHERE key='restored/'||loops.id) FROM loops WHERE worktree=?1 AND path=?2 ORDER BY +id DESC LIMIT 1",
                 params![self.repo.worktree, path],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -1041,7 +1041,7 @@ impl LoopStore {
         let mut oldest = self
             .index
             .prepare(
-                "SELECT id,blob_hash FROM loops WHERE pinned=0 AND id NOT IN (SELECT MAX(id) FROM loops GROUP BY worktree,path) ORDER BY ts,id",
+                "SELECT id,blob_hash FROM loops WHERE pinned=0 AND id NOT IN (SELECT MAX(id) FROM loops GROUP BY worktree,path) ORDER BY id",
             )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<(i64, String)>>>()?

@@ -179,7 +179,7 @@ fn save(
     } else {
         blake3::hash(&snapshot.bytes).to_hex().to_string()
     };
-    let latest=store.index.query_row("SELECT blob_hash,deleted,mode FROM loops WHERE worktree=?1 AND path=?2 ORDER BY ts DESC,id DESC LIMIT 1",rusqlite::params![store.repo.worktree,path],|row|Ok((row.get::<_,String>(0)?,row.get::<_,bool>(1)?,row.get::<_,Option<u32>>(2)?))).optional()?;
+    let latest=store.index.query_row("SELECT blob_hash,deleted,mode FROM loops WHERE worktree=?1 AND path=?2 ORDER BY +id DESC LIMIT 1",rusqlite::params![store.repo.worktree,path],|row|Ok((row.get::<_,String>(0)?,row.get::<_,bool>(1)?,row.get::<_,Option<u32>>(2)?))).optional()?;
     if latest.is_some_and(|(old, deleted, mode)| {
         old == hash
             && deleted == snapshot.deleted

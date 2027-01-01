@@ -296,7 +296,10 @@ pub fn commit(args: &[OsString], index: usize, file: Option<usize>) -> Result<i3
             needs_value
         }) {
             i += 1;
-            let value = args.get(i).context("commit option requires a value")?;
+            let Some(value) = args.get(i) else {
+                eprintln!("paradox: commit option requires a value: {text}");
+                return Ok(129); // As Git does.
+            };
             commit_args.push(value.clone());
             if text == "--pathspec-from-file" {
                 if value == "-" {
