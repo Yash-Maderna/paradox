@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, realpathSync, mkdirSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -14,6 +14,9 @@ let working: string
 const binary = process.env.PARADOX_BIN ? resolve(process.env.PARADOX_BIN) : ''
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
 function git(...args: string[]) { return execFileSync('git', args, { cwd: root, env: { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'absent-global') }, encoding: 'utf8' }) }
+
+async function openChanges(page: Page) { await page.goto(url); await page.getByRole('button', { name: /^Changes/ }).click() }
+function paradox(...args: string[]) { return execFileSync(binary, args, { cwd: root, env: { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'absent-global') }, encoding: 'utf8' }) }
 
 test.beforeEach(async () => {
   if (!binary) throw new Error('Set PARADOX_BIN to a compiled Paradox binary; tests never use a real repository.')
@@ -52,7 +55,7 @@ test.afterEach(async ({ context }) => {
 test('stages one hunk, commits only the index, strips markers, and leaves working bytes intact', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
-  await page.goto(url)
+  await openChanges(page)
   await expect(page).toHaveURL(/\/$/)
   await expect(page.locator('.sidebar-note')).toContainText('Local session')
   await page.locator('.file-name').filter({ hasText: 'sample.ts' }).click()
@@ -64,7 +67,7 @@ test('stages one hunk, commits only the index, strips markers, and leaves workin
   expect(git('show', ':sample.ts')).toContain('value0 = 100')
   expect(git('show', ':sample.ts')).toContain('value39 = 39;')
   await page.getByLabel('Commit message').fill('Commit selected hunk')
-  await page.getByRole('button', { name: 'Commit 1 files', exact: true }).click()
+  await page.getByRole('button', { name: 'Commit 1 file', exact: true }).click()
   await expect(page.getByRole('status')).toContainText('Commit created')
   expect(git('show', 'HEAD:sample.ts')).toBe(original.replace('value0 = 0', 'value0 = 100'))
   expect(readFileSync(join(root, 'sample.ts'), 'utf8')).toBe(working)
@@ -75,7 +78,7 @@ test('stages one hunk, commits only the index, strips markers, and leaves workin
 })
 
 test('missing authentication and foreign origins cannot mutate the index', async ({ page, request }) => {
-  await page.goto(url)
+  await openChanges(page)
   const origin = new URL(url).origin
   expect((await request.get(`${origin}/api/status`)).status()).toBe(401)
   const response = await page.request.post(`${origin}/api/stage`, { headers: { Origin: 'https://example.invalid' }, data: { mode: 'all' } })
@@ -85,11 +88,11 @@ test('missing authentication and foreign origins cannot mutate the index', async
 })
 
 test('two commits in one UI session attach fallback loops to the current HEAD', async ({ page }) => {
-  await page.goto(url)
+  await openChanges(page)
   await page.getByRole('button', { name: 'Stage all', exact: true }).click()
   await expect(page.getByRole('status')).toContainText('selection staged')
   await page.getByLabel('Commit message').fill('First session commit')
-  await page.getByRole('button', { name: 'Commit 1 files', exact: true }).click()
+  await page.getByRole('button', { name: 'Commit 1 file', exact: true }).click()
   await expect(page.getByRole('status')).toContainText('Commit created')
   const firstHead = git('rev-parse', 'HEAD').trim()
   const next = '//> second session edit\n' + original.replace('value0 = 0', 'value0 = 200')
@@ -98,7 +101,7 @@ test('two commits in one UI session attach fallback loops to the current HEAD', 
   await page.getByRole('button', { name: 'Stage all', exact: true }).click()
   await expect(page.getByRole('status')).toContainText('selection staged')
   await page.getByLabel('Commit message').fill('Second session commit')
-  await page.getByRole('button', { name: 'Commit 1 files', exact: true }).click()
+  await page.getByRole('button', { name: 'Commit 1 file', exact: true }).click()
   await expect(page.getByRole('status')).toContainText('Commit created')
   expect(git('show', 'HEAD:sample.ts')).toBe(next.split('\n').slice(1).join('\n'))
   const database = new DatabaseSync(join(root, '.git/paradox', 'index.sqlite3'), { readOnly: true })
@@ -115,12 +118,12 @@ test('user hooks can reject a browser commit without losing the draft or working
   writeFileSync(hook, '#!/bin/sh\necho "UI fixture hook refused commit" >&2\nexit 1\n')
   chmodSync(hook, 0o755)
   const before = git('rev-parse', 'HEAD')
-  await page.goto(url)
+  await openChanges(page)
   await expect(page.locator('.sidebar-note')).toContainText('Local session')
   await page.getByRole('button', { name: 'Stage all', exact: true }).click()
   await expect(page.getByRole('status')).toContainText('selection staged')
   await page.getByLabel('Commit message').fill('Keep this draft')
-  await page.getByRole('button', { name: 'Commit 1 files', exact: true }).click()
+  await page.getByRole('button', { name: 'Commit 1 file', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('Git commit failed')
   await expect(page.getByLabel('Commit message')).toHaveValue('Keep this draft')
   expect(git('rev-parse', 'HEAD')).toBe(before)
@@ -130,7 +133,7 @@ test('user hooks can reject a browser commit without losing the draft or working
 })
 
 test('virtualizes and pages the native graph of a 100,000-commit repository', async ({ page }) => {
-  await page.goto(url)
+  await openChanges(page)
   await expect(page.locator('.sidebar-note')).toContainText('Local session')
   const base = git('rev-parse', 'HEAD').trim()
   const stream = Array.from({ length: 100_000 }, (_, index) => {
@@ -156,7 +159,7 @@ test('virtualizes and pages the native graph of a 100,000-commit repository', as
 
 test('amend requires confirmation and preserves unstaged working contents', async ({ page }) => {
   const before = git('rev-parse', 'HEAD').trim()
-  await page.goto(url)
+  await openChanges(page)
   await expect(page.locator('.sidebar-note')).toContainText('Local session')
   await page.getByLabel('Commit message').fill('Clarify initial fixture')
   await page.getByLabel('Amend latest commit').check()
@@ -177,8 +180,8 @@ test('amend requires confirmation and preserves unstaged working contents', asyn
 
 test('creates and switches a branch through native workflows, with cancellation preserving the repository', async ({ page }) => {
   const initialHead = git('rev-parse', 'HEAD')
-  await page.goto(url)
-  await page.getByRole('button', { name: 'Git workflows', exact: true }).click()
+  await openChanges(page)
+  await page.getByRole('button', { name: 'More', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Repository workflows' })).toBeVisible()
   await page.getByLabel('Branch name', { exact: true }).fill('ui-topic')
   await page.getByRole('button', { name: 'Create branch', exact: true }).click()
@@ -211,8 +214,8 @@ for (const choice of ['ours', 'theirs', 'manual'] as const) {
     git('checkout', '-q', 'main')
     writeFileSync(join(root, 'sample.ts'), 'ours from main\n')
     git('add', 'sample.ts'); git('commit', '-qm', 'Main conflict fixture')
-    await page.goto(url)
-    await page.getByRole('button', { name: 'Git workflows', exact: true }).click()
+    await openChanges(page)
+    await page.getByRole('button', { name: 'More', exact: true }).click()
     const topic = page.locator('.workflow-list > div').filter({ has: page.getByText('ui-conflict-topic', { exact: true }) })
     await topic.getByRole('button', { name: 'Merge', exact: true }).click()
     await expect(page.getByRole('dialog')).toContainText('Confirm merge')
@@ -248,8 +251,8 @@ test('destructive cancellation preserves refs and a stale branch-deletion previe
   const originalHead = git('rev-parse', 'HEAD')
   const originalRefs = git('for-each-ref', '--format=%(refname)%00%(objectname)')
   const originalIndex = git('diff', '--cached', '--binary')
-  await page.goto(url)
-  await page.getByRole('button', { name: 'Git workflows', exact: true }).click()
+  await openChanges(page)
+  await page.getByRole('button', { name: 'More', exact: true }).click()
   const branch = page.locator('.workflow-list > div').filter({ has: page.getByText('ui-delete-me', { exact: true }) })
   await branch.getByRole('button', { name: 'Delete…', exact: true }).click()
   const confirmation = page.getByRole('dialog')
@@ -272,4 +275,46 @@ test('destructive cancellation preserves refs and a stale branch-deletion previe
   expect(git('for-each-ref', '--format=%(refname)%00%(objectname)')).toBe(originalRefs)
   expect(git('diff', '--cached', '--binary')).toBe(originalIndex)
   expect(readFileSync(join(root, 'sample.ts'), 'utf8')).toBe(externalEdit)
+})
+
+test('goes back to a saved version of one file and can undo it', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  paradox('loop', 'sample.ts')
+  writeFileSync(join(root, 'sample.ts'), 'broken by an edit\n')
+  paradox('loop', 'sample.ts')
+  await page.goto(url)
+  await expect(page.getByRole('heading', { name: 'Go back', exact: true })).toBeVisible()
+  await page.getByRole('group', { name: 'Timeline' }).getByRole('button', { name: /clarify first value/ }).click()
+  await expect(page.locator('.monaco-diff-editor')).toBeVisible()
+  await page.locator('.version-actions .primary').click()
+  const question = page.getByRole('dialog')
+  await expect(question).toContainText('No other file changes')
+  await question.getByRole('button', { name: 'Cancel', exact: true }).click()
+  expect(readFileSync(join(root, 'sample.ts'), 'utf8')).toBe('broken by an edit\n')
+  await page.locator('.version-actions .primary').click()
+  await question.getByRole('button', { name: /^Go back to/ }).click()
+  await expect(page.locator('.versions').getByRole('status')).toContainText('is back to')
+  expect(readFileSync(join(root, 'sample.ts'), 'utf8')).toBe(working)
+  await page.getByRole('button', { name: 'Undo', exact: true }).click()
+  await expect(page.locator('.versions').getByRole('status')).toContainText('Undone')
+  expect(readFileSync(join(root, 'sample.ts'), 'utf8')).toBe('broken by an edit\n')
+  expect(errors).toEqual([])
+})
+
+test('warns when saves are not kept, and Fix it really keeps the next save', async ({ page }) => {
+  await page.goto(url)
+  const sign = page.getByRole('region', { name: 'Protection' })
+  await expect(sign).toContainText('Not protected')
+  try {
+    await page.getByRole('button', { name: 'Fix it', exact: true }).click()
+    await expect(sign).toContainText('You’re protected', { timeout: 20_000 })
+    await expect(page.locator('.version-file')).toContainText('1 saved version')
+    writeFileSync(join(root, 'sample.ts'), 'saved by the watcher\n')
+    await expect(page.locator('.version-file')).toContainText('2 saved versions', { timeout: 25_000 })
+    await expect(page.getByRole('button', { name: 'Fix it', exact: true })).toHaveCount(0)
+  } finally {
+    paradox('watch', '--stop')
+    await expect.poll(() => paradox('watch', '--status'), { timeout: 10_000 }).toContain('not running')
+  }
 })

@@ -10,7 +10,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response, Sse, sse::KeepAlive},
     routing::{get, post},
 };
-use paradox_core::{repo::Repo, ui_actions, ui_git};
+use paradox_core::{repo::Repo, ui_actions, ui_git, ui_loops};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -294,6 +294,50 @@ async fn cancel_action(State(app): State<App>, Path(id): Path<String>) -> Respon
         None => failure(StatusCode::NOT_FOUND, "not_found", "Operation not found"),
     }
 }
+async fn loops(State(app): State<App>) -> Response {
+    blocking(move || ui_loops::overview(app.repo.clone())).await
+}
+async fn loop_versions(State(app): State<App>, Query(query): Query<FileQuery>) -> Response {
+    blocking(move || ui_loops::versions(app.repo.clone(), &query.path)).await
+}
+#[derive(Deserialize)]
+struct LoopCompareQuery {
+    path: String,
+    left: String,
+    right: Option<String>,
+}
+async fn loop_compare(State(app): State<App>, Query(query): Query<LoopCompareQuery>) -> Response {
+    blocking(move || {
+        ui_loops::compare(
+            app.repo.clone(),
+            &query.path,
+            &query.left,
+            query.right.as_deref(),
+        )
+    })
+    .await
+}
+async fn loop_rewind(
+    State(app): State<App>,
+    Json(request): Json<ui_loops::RewindRequest>,
+) -> Response {
+    let repo = app.repo.clone();
+    blocking_edit(app, move || ui_loops::rewind(repo, &request)).await
+}
+async fn loop_keep(
+    State(app): State<App>,
+    Json(request): Json<ui_loops::KeepRequest>,
+) -> Response {
+    let repo = app.repo.clone();
+    blocking_edit(app, move || ui_loops::keep(repo, &request)).await
+}
+async fn loop_protect(State(app): State<App>) -> Response {
+    let repo = app.repo.clone();
+    blocking_edit(app, move || {
+        ui_loops::protect(repo, &std::env::current_exe()?)
+    })
+    .await
+}
 async fn asset(State(app): State<App>, request: Request) -> Response {
     let path = request.uri().path().to_owned();
     match tokio::task::spawn_blocking(move || crate::assets::get(&path, &app.options.assets_dir))
@@ -368,6 +412,12 @@ pub async fn serve(
         .route("/api/unstage", post(unstage))
         .route("/api/commit", post(commit))
         .route("/api/session", get(session))
+        .route("/api/loops", get(loops))
+        .route("/api/loops/file", get(loop_versions))
+        .route("/api/loops/compare", get(loop_compare))
+        .route("/api/loops/rewind", post(loop_rewind))
+        .route("/api/loops/keep", post(loop_keep))
+        .route("/api/loops/protect", post(loop_protect))
         .route("/api/actions/state", get(actions_state))
         .route("/api/actions/blame", get(blame))
         .route("/api/actions/history", get(file_history))

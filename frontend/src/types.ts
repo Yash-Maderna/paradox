@@ -14,7 +14,22 @@ export type Selection = { mode: 'all' } | { mode: 'files'; paths: string[] } | {
 export type Mutation = WithCommands & { changed: boolean }
 export type CommitResult = WithCommands & { head: string }
 export type DiffQuery = { path: string; view: 'working' | 'staged'; commit?: string }
+export type Protection = { state: 'watching' | 'hooks' | 'missed' | 'off'; missed: number; last_saved: number | null; today: number }
+export type VersionedFile = { path: string; versions: number; last_saved: number }
+export type LoopOverview = WithCommands & { protection: Protection; files: VersionedFile[] }
+export type SavedVersion = { id: number; time: number; message: string; kind: 'save' | 'scan' | 'safety' | 'deleted'; pinned: boolean; deleted: boolean; current: boolean }
+export type FileVersions = WithCommands & { path: string; versions: SavedVersion[]; total: number; committed: boolean; commits: { sha: string; time: number; subject: string }[] }
+export type Comparison = WithCommands & { path: string; old_text: string; new_text: string; old_present: boolean; new_present: boolean; binary: boolean; identical: boolean }
+export type LoopsApi = {
+  overview: (signal?: AbortSignal) => Promise<LoopOverview>
+  versions: (path: string, signal?: AbortSignal) => Promise<FileVersions>
+  compare: (path: string, left: string, right?: string, signal?: AbortSignal) => Promise<Comparison>
+  rewind: (path: string, version: string) => Promise<WithCommands & { path: string; undo: number }>
+  keep: (path: string, id: number, keep: boolean) => Promise<Mutation>
+  protect: () => Promise<LoopOverview>
+}
 export type WorkspaceApi = {
+  loops: LoopsApi
   status: (signal?: AbortSignal) => Promise<Status>
   graph: (cursor?: string, signal?: AbortSignal) => Promise<GraphPage>
   detail: (sha: string, signal?: AbortSignal) => Promise<CommitDetail>
