@@ -364,7 +364,11 @@ fn a_commit_without_copies_says_so() {
     let root = started(&[("a.ts", "base\n")]);
     let root = root.path();
     ok(px(root, &["loop"]));
-    fs::write(root.join(".git/paradox/index.sqlite3"), "broken".repeat(900)).unwrap();
+    fs::write(
+        root.join(".git/paradox/index.sqlite3"),
+        "broken".repeat(900),
+    )
+    .unwrap();
     fs::write(root.join("a.ts"), "next\n").unwrap();
     let done = px(root, &["commit", "-m", "next"]);
     assert!(
