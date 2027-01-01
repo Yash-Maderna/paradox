@@ -109,7 +109,7 @@ summary > .muted { margin-left: 12px; }
 .commit-files button { display: flex; width: 100%; background: transparent; border: none; font-size: 11px; }
 .commit-files .mono { margin-right: auto; }
 .commit-detail .diff-panel { flex: 1 0 350px; }
-dialog { max-width: 440px; border: 1px solid var(--line); border-radius: 8px; padding: 25px; background: var(--panel); color: var(--text); }
+dialog { margin: auto; max-width: 440px; border: 1px solid var(--line); border-radius: 8px; padding: 25px; background: var(--panel); color: var(--text); }
 dialog::backdrop { background: #0008; }
 dialog p { color: var(--muted); line-height: 1.7; margin: 14px 0 22px; }
 dialog .toolbar { justify-content: flex-end; }

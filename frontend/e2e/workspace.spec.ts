@@ -290,6 +290,9 @@ test('goes back to a saved version of one file and can undo it', async ({ page }
   await page.locator('.version-actions .primary').click()
   const question = page.getByRole('dialog')
   await expect(question).toContainText('No other file changes')
+  const box = (await question.boundingBox())!, view = page.viewportSize()!
+  expect(Math.abs(box.x + box.width / 2 - view.width / 2)).toBeLessThan(10)
+  expect(Math.abs(box.y + box.height / 2 - view.height / 2)).toBeLessThan(10)
   await question.getByRole('button', { name: 'Cancel', exact: true }).click()
   expect(readFileSync(join(root, 'sample.ts'), 'utf8')).toBe('broken by an edit\n')
   await page.locator('.version-actions .primary').click()
