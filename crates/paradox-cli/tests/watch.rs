@@ -980,7 +980,10 @@ fn fifty_thousand_tracked_files_ten_minute_idle_footprint() {
     )
     .unwrap();
     let mut watch = Session::start(root);
+    // The one look at all files at the start is work, not rest.
+    std::thread::sleep(Duration::from_secs(30));
     let (_, initial_cpu_ms) = footprint(watch.child.id());
+    println!("watch start: cpu_ms={initial_cpu_ms:.0}");
     let started = Instant::now();
     std::thread::sleep(Duration::from_secs(600));
     assert!(watch.child.try_wait().unwrap().is_none());
