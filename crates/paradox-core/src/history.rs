@@ -940,6 +940,10 @@ impl LoopStore {
             ensure!(unique.insert(&plan.path), "duplicate file in rewind plan");
             ensure!(plan.path == plan.version.path, "version/path mismatch");
             ensure!(
+                !self.denied(&plan.path),
+                "nothing was changed: Paradox never saves this file, because its name looks like it holds passwords or keys"
+            );
+            ensure!(
                 self.known_rewind_path(&plan.path, &plan.version)?,
                 "{:?} has no saved version yet; `paradox track` adds a file that Git does not track",
                 plan.path
