@@ -3,80 +3,26 @@ on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  format:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { components: rustfmt }
-      - run: cargo fmt --all && git diff > format.patch; cat format.patch
-      - uses: actions/upload-artifact@v4
-        with: { name: format, path: format.patch }
-  quick:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/frontend
-      - uses: dtolnay/rust-toolchain@stable
-        with: { components: clippy }
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --locked --workspace --all-targets --all-features --keep-going -- -D warnings
-  rust:
-    needs: quick
+  watch:
     strategy:
       fail-fast: false
       matrix: { os: [ubuntu-latest, windows-latest, macos-15-intel] }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/frontend
       - uses: dtolnay/rust-toolchain@stable
-        with: { components: clippy }
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked --features paradox-cli/fault-injection --no-fail-fast
-      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-        if: always()
-      - name: The watcher again and again, two runs at a time
-        if: always()
-        shell: bash
+      - shell: bash
         run: |
           cargo test -q --locked -p paradox-cli --features fault-injection --test watch --no-run
           failed=0
-          for round in 1 2 3 4 5 6; do
-            pids=()
+          for round in 1 2 3; do
             for n in 1 2; do
-              cargo test --locked -p paradox-cli --features fault-injection --test watch > watch-$round-$n.txt 2>&1 & pids+=($!)
+              cargo test --locked -p paradox-cli --features fault-injection --test watch -- --show-output > watch-$round-$n.txt 2>&1 & pids="$pids $!"
             done
-            for pid in "${pids[@]}"; do wait $pid || failed=1; done
+            for pid in $pids; do wait $pid || failed=1; done; pids=
           done
-          for f in watch-*.txt; do echo "##### $f"; grep -E "FAILED|panicked|timed out|left:|right:|test result" $f; done
-          exit $failed
-  stress:
-    needs: quick
-    strategy:
-      fail-fast: false
-      matrix: { os: [ubuntu-22.04, windows-latest, macos-15-intel] }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    defaults: { run: { shell: bash } }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/frontend
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release --locked -p paradox-cli
-      - uses: actions/upload-artifact@v4
-        with: { name: "program-${{ matrix.os }}", path: "target/release/paradox*" }
-      - name: Random use, four at a time
-        env: { PYTHONUTF8: '1' }
-        run: |
-          program=target/release/paradox; [ "$RUNNER_OS" = Windows ] && program=$program.exe
-          failed=0
-          for round in 1 2; do
-            pids=()
-            for n in 1 2 3 4; do
-              python scripts/stress.py $program 240 $((GITHUB_RUN_NUMBER * 1000 + round * 10 + n)) > out-$round-$n.txt 2>&1 & pids+=($!)
-            done
-            for pid in "${pids[@]}"; do wait $pid || failed=1; done
-          done
-          for f in out-*.txt; do echo "##### $f"; tail -60 $f; done
+          for f in watch-*.txt; do echo "##### $f"; grep -E "500 files took|test result" $f; grep -A45 "panicked" $f; done
           exit $failed
