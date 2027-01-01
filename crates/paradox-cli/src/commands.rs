@@ -8,7 +8,9 @@ use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
 #[derive(Parser)]
+#[command(about = "List the saved versions (loops) of a file")]
 struct FileArgs {
+    /// The file
     file: PathBuf,
 }
 
@@ -31,35 +33,66 @@ impl std::fmt::Display for FileChoice {
 #[derive(Parser)]
 #[command(about = "Compare working, HEAD or per-file loop versions")]
 struct CompareArgs {
+    /// The file
     file: PathBuf,
+    /// A number from `paradox loops`, a time ago (10m, 2h), HEAD or working
     a: Option<String>,
+    /// The same; the file as it is now when left out
     b: Option<String>,
 }
 
 #[derive(Parser)]
 #[command(about = "Restore a file with an undoable safety loop, or preview a batch")]
 struct RewindArgs {
+    /// The file
     file: Option<PathBuf>,
+    /// A number from `paradox loops`, a time ago (10m, 2h), HEAD, or undo
     version: Option<String>,
+    /// All tracked files, to this local time today or yesterday
     #[arg(long, value_name = "HH:MM", conflicts_with_all = ["file", "version"])]
     at: Option<String>,
+    /// Do not ask first
     #[arg(long, requires = "at")]
     yes: bool,
 }
 
 #[derive(Parser)]
+#[command(about = "Keep a saved version forever (pin), or no longer (unpin)")]
 struct PinArgs {
+    /// Its number from `paradox loops`
     id: i64,
 }
 
 #[derive(Parser)]
+#[command(about = "Also save files that Git does not track (track), or no longer (untrack)")]
 struct TrackArgs {
+    /// Files or folders
     #[arg(required = true)]
     paths: Vec<PathBuf>,
 }
 
 fn open(args: &[OsString], index: usize) -> Result<LoopStore> {
     LoopStore::open(Repo::discover(&args[..index])?)
+}
+
+/// The help names the command as it is typed.
+fn parse<T: Parser>(args: &[OsString]) -> Result<T, clap::Error> {
+    let mut args = args.to_vec();
+    args[0] = format!("paradox {}", args[0].to_string_lossy()).into();
+    T::try_parse_from(args)
+}
+
+/// A wrong name must not look like a file without changes.
+fn known(store: &LoopStore, path: &str) -> Result<()> {
+    let full = store.repo.root.join(path);
+    ensure!(!full.is_dir(), "{path:?} is a folder; name one file");
+    ensure!(
+        std::fs::symlink_metadata(full).is_ok()
+            || !store.loops(path)?.is_empty()
+            || store.head_version(path).is_ok_and(|head| !head.deleted),
+        "there is no file {path:?} here, and no saved version of it"
+    );
+    Ok(())
 }
 
 fn printable(text: &str) -> String {
@@ -181,7 +214,7 @@ fn print_loops(store: LoopStore, path: &str) -> Result<()> {
 fn execute(args: &[OsString], index: usize) -> Result<()> {
     match args[index].to_str().context("invalid command")? {
         "timeline" => {
-            TimelineArgs::try_parse_from(&args[index..])?;
+            parse::<TimelineArgs>(&args[index..])?;
             let repo = Repo::discover(&args[..index])?;
             let paths = repo.timeline_paths()?;
             if paths.is_empty() {
@@ -220,14 +253,18 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
             print_loops(store, &path)?;
         }
         "loops" => {
-            let options = FileArgs::try_parse_from(&args[index..])?;
+            let options = parse::<FileArgs>(&args[index..])?;
             let mut store = open(args, index)?;
             let path = store.repo.relative(&options.file)?;
             fallback(&mut store);
+            // A folder can stand where a file was. Its versions still count.
+            if store.loops(&path)?.is_empty() {
+                known(&store, &path)?;
+            }
             print_loops(store, &path)?;
         }
         "compare" => {
-            let options = CompareArgs::try_parse_from(&args[index..])?;
+            let options = parse::<CompareArgs>(&args[index..])?;
             let mut store = open(args, index)?;
             let path = store.repo.relative(&options.file)?;
             store.refresh_git_changes()?;
@@ -253,11 +290,15 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
                 }
                 _ => bail!("provide the first version before the second"),
             };
+            if diff.is_empty() {
+                known(&store, &path)?;
+                eprintln!("No differences.");
+            }
             drop(store);
             print_diff(&diff);
         }
         "pin" | "unpin" => {
-            let options = PinArgs::try_parse_from(&args[index..])?;
+            let options = parse::<PinArgs>(&args[index..])?;
             let mut store = open(args, index)?;
             let pinned = args[index] == "pin";
             // Protect the requested loop before a fallback scan may evict it.
@@ -270,23 +311,21 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
             );
         }
         "track" | "untrack" => {
-            let options = TrackArgs::try_parse_from(&args[index..])?;
+            let options = parse::<TrackArgs>(&args[index..])?;
             let mut store = open(args, index)?;
             let remove = args[index] == "untrack";
             let changed = store.track_paths(&options.paths, remove)?;
             fallback(&mut store);
-            println!(
-                "{} {changed} explicit path(s){}",
-                if remove { "Untracked" } else { "Tracked" },
-                if remove {
-                    "; Git-tracked files remain tracked"
-                } else {
-                    ""
-                }
-            );
+            if remove {
+                println!("Untracked {changed} file(s); files that Git tracks are still saved");
+            } else {
+                println!("Tracked {changed} more file(s)");
+                let notes = store.not_added(&options.paths)?;
+                ensure!(notes.is_empty(), "{}", notes.join("\n"));
+            }
         }
         "rewind" => {
-            let options = RewindArgs::try_parse_from(&args[index..])?;
+            let options = parse::<RewindArgs>(&args[index..])?;
             if let Some(time) = options.at {
                 let at = clock_time(&time)?;
                 let mut store = open(args, index)?;
@@ -311,8 +350,22 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
                         plan.version.label
                     );
                 }
-                for (path, reason) in &preview.skipped {
+                let (new, other): (Vec<_>, Vec<_>) = preview
+                    .skipped
+                    .iter()
+                    .partition(|(_, reason)| reason.contains("has no saved version from that time"));
+                for (path, reason) in other {
                     eprintln!("Skipped {path:?}: {}", printable(reason));
+                }
+                if new.len() > 3 {
+                    eprintln!(
+                        "Skipped {} files that have no saved version from that time or earlier; they stay as they are",
+                        new.len()
+                    );
+                } else {
+                    for (path, _) in new {
+                        eprintln!("Skipped {path:?}: no saved version from that time or earlier");
+                    }
                 }
                 if preview.plans.is_empty() {
                     return Ok(());
@@ -330,19 +383,20 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
                 let mut store = open(args, index)?;
                 let done = store.apply_rewinds(&preview.plans)?;
                 drop(store);
-                for (path, id) in done {
-                    println!("Rewound {path:?}; undo uses safety loop {id}");
+                for (path, _) in done {
+                    println!("Rewound {path:?}");
                 }
+                println!("To undo one: paradox rewind FILE undo");
             } else {
                 let file = options
                     .file
-                    .context("provide a file and version, or --at HH:MM")?;
+                    .context("name a file and a version from `paradox loops`, or --at HH:MM")?;
                 let version = options
                     .version
-                    .context("provide a loop ID, relative time, HEAD or undo")?;
+                    .context("which version? Use a number from `paradox loops`, a time ago such as 10m, HEAD or undo")?;
                 let mut store = open(args, index)?;
-                let id = store.rewind_file(&file, &version)?;
-                println!("Rewound {file:?}; undo uses safety loop {id}");
+                store.rewind_file(&file, &version)?;
+                println!("Rewound {file:?}. To undo: paradox rewind {file:?} undo");
             }
         }
         _ => bail!("command is not available"),

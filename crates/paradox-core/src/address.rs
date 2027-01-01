@@ -18,7 +18,7 @@ pub fn hide_passwords(text: &str) -> String {
             .next()
             .unwrap_or_default();
         let end = after
-            .find(|c: char| c.is_whitespace() || "/?#'\"<>".contains(c))
+            .find(|c: char| c.is_whitespace() || "/?#".contains(c))
             .unwrap_or(after.len());
         rest = after;
         if scheme.is_empty() {
@@ -74,6 +74,7 @@ mod tests {
                 "https://sam:p@ss@example.com/a",
                 "https://•••@example.com/a",
             ),
+            ("'https://sam:pa'ss@example.com/a'", "'https://•••@example.com/a'"),
             ("ssh://git@example.com/a", "ssh://git@example.com/a"),
             (
                 "ssh://sam:word@example.com/a",

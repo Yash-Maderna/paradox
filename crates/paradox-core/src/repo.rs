@@ -81,14 +81,18 @@ impl Repo {
         );
         let output = crate::git::command(&args)
             .output()
-            .context("could not run Git")?;
+            .map_err(crate::git::cannot_start)?;
         let text = std::str::from_utf8(&output.stdout)
             .context("repository paths must be UTF-8 for loop storage")?;
         let lines: Vec<_> = text.lines().collect();
         ensure!(
             !lines.is_empty(),
-            "this folder is not inside a Git project: {}",
+            "this folder is not inside a Git project. Go into your project, or run `paradox init` here to make this folder one. Git says: {}",
             String::from_utf8_lossy(&output.stderr).trim()
+        );
+        ensure!(
+            !lines[0].starts_with("--path-format"),
+            "Paradox needs Git 2.31 or newer"
         );
         ensure!(
             matches!(lines.len(), 4 | 5),
@@ -232,7 +236,7 @@ impl Repo {
         let path = path.replace('\\', "/");
         ensure!(
             !path.is_empty() && !path.contains('\0'),
-            "invalid empty file path"
+            "name one file, not a folder"
         );
         Ok(path)
     }

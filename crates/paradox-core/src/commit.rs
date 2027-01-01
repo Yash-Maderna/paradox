@@ -131,11 +131,24 @@ impl StagedSelection {
             return Ok(());
         }
         let lock_path = PathBuf::from(format!("{}.lock", self.path.display()));
-        let mut lock = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-            .context("Git is busy, so the earlier staged selection was not put back")?;
+        // After Ctrl+C one of our hooks may need a moment to let go of it.
+        let started = std::time::Instant::now();
+        let mut lock = loop {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::AlreadyExists
+                        && started.elapsed().as_secs() < 5 =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                lock => break lock,
+            }
+        }
+        .context("Git is busy, so the earlier staged selection was not put back")?;
         let result = (|| -> Result<()> {
             match &self.before {
                 Some(bytes) => {
@@ -253,10 +266,16 @@ pub fn execute_commit(
     );
     // With -p and --interactive the person picks the changes themselves.
     let picking = has_option(&args, Some('p'), &["--patch", "--interactive"]);
+    // Before anything is staged: without hooks there will be no commit.
+    let temporary = mandatory_hooks(&repo, executable, no_verify)?;
+    let before_editor = temporary.path().join("staged-before-editor");
     let mut selection = None;
     if let StagePolicy::Auto { paths, options } = stage
         && !picking
     {
+        if std::env::var_os("GIT_INDEX_FILE").is_none() {
+            note_staged(&temporary.path().join("prepare-commit-msg"), &before_editor)?;
+        }
         refuse_open_conflicts(&repo)?;
         refuse_new_secrets(&repo, &paths, &options)?;
         // Ctrl+C reaches Git as well. Stay until it has ended, to put the
@@ -281,11 +300,6 @@ pub fn execute_commit(
             });
         }
     }
-    let temporary = mandatory_hooks(&repo, executable, no_verify)?;
-    let before_editor = temporary.path().join("staged-before-editor");
-    if selection.is_some() && std::env::var_os("GIT_INDEX_FILE").is_none() {
-        note_staged(&temporary.path().join("prepare-commit-msg"), &before_editor)?;
-    }
     let hook_option = format!("core.hooksPath={}", temporary.path().display());
     let mut command = if existing_index {
         let mut command = repo.command(&["-c", &hook_option, "commit"]);
@@ -304,8 +318,20 @@ pub fn execute_commit(
     if may_be_empty {
         command.env(MAY_BE_EMPTY, "1");
     }
-    let record = commit_command(command, capture_output);
-    if (preview || !record.as_ref().is_ok_and(|record| record.exit_code == 0))
+    let record = if crate::git::ctrl_c_pressed() {
+        Err(anyhow::anyhow!("stopped before the commit"))
+    } else {
+        commit_command(command, capture_output)
+    };
+    // Git can also be stopped after it made the commit, in a hook after it.
+    // What was staged then belongs to the commit and must not come back.
+    let committed = selection.is_some()
+        && repo
+            .clone()
+            .refreshed_head()
+            .is_ok_and(|now| now.head != repo.head);
+    if !committed
+        && (preview || !record.as_ref().is_ok_and(|record| record.exit_code == 0))
         && let Some(selection) = &selection
     {
         // While the editor was open the person may have staged something in
@@ -346,7 +372,7 @@ fn note_staged(hook: &Path, into: &Path) -> Result<()> {
         .context("temporary path must be UTF-8")?
         .replace('\\', "/");
     let note = format!(
-        "#!/bin/sh\n(unset GIT_INDEX_FILE; cd \"$(git rev-parse --show-toplevel)\" && git ls-files --stage -z) > {} 2>/dev/null\n",
+        "#!/bin/sh\n(unset GIT_INDEX_FILE; cd \"$(git rev-parse --show-toplevel)\" && git ls-files --stage -z) > {0}.part 2>/dev/null && mv {0}.part {0}\n",
         crate::setup::shell_quote(&into)
     );
     let script = fs::read_to_string(hook)?;
@@ -938,6 +964,11 @@ fn strip_index(repo: &Repo, committed_only: bool) -> Result<Vec<String>> {
         updated.sync_all()?;
         drop(updated);
         // tempfile's persist uses atomic replacement on Windows as well as Unix.
+        // Interrupted, Git may already have ended and given up its own lock.
+        ensure!(
+            !crate::git::ctrl_c_pressed(),
+            "stopped before the commit"
+        );
         temporary
             .into_temp_path()
             .persist(&path)
