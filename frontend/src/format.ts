@@ -12,3 +12,17 @@ export function relativeDate(seconds: number): string {
   if (days < 7) return `${days} days ago`
   return new Date(seconds * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })
 }
+export function clock(ms: number): string {
+  const time = new Date(ms)
+  const text = time.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  return time.toDateString() === new Date().toDateString() ? text : `${time.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${text}`
+}
+export function ago(ms: number): string {
+  const minutes = Math.floor((Date.now() - ms) / 60_000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'} ago`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} ${hours === 1 ? 'hour' : 'hours'} ago`
+  const days = Math.floor(hours / 24)
+  return `${days} ${days === 1 ? 'day' : 'days'} ago`
+}

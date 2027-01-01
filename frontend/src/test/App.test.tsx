@@ -13,12 +13,14 @@ function fixture(): WorkspaceApi {
     stage: vi.fn().mockResolvedValue({ changed: true, commands: [] }),
     unstage: vi.fn().mockResolvedValue({ changed: true, commands: [] }),
     commit: vi.fn().mockResolvedValue({ head: 'b'.repeat(40), commands: [] }),
+    loops: { overview: vi.fn().mockResolvedValue({ protection: { state: 'hooks', missed: 0, last_saved: null, today: 0 }, files: [], commands: [] }), versions: vi.fn(), compare: vi.fn(), rewind: vi.fn(), keep: vi.fn(), protect: vi.fn() },
   }
 }
 describe('Workspace index actions', () => {
   it('displays escaped paths but stages the original exact Git filename', async () => {
     const api = fixture(); const user = userEvent.setup()
     render(<App api={api} session={false} />)
+    await user.click(await screen.findByRole('button', { name: /^Changes/ }))
     await user.click(await screen.findByRole('button', { name: 'Stage hello\\nü.ts' }))
     expect(api.stage).toHaveBeenCalledWith({ mode: 'files', paths: ['hello\nü.ts'] })
     expect(await screen.findByRole('status')).toHaveTextContent('selection staged')
@@ -26,8 +28,9 @@ describe('Workspace index actions', () => {
   it('commits an explicit message without silently auto-staging working files', async () => {
     const api = fixture(); const user = userEvent.setup()
     render(<App api={api} session={false} />)
+    await user.click(await screen.findByRole('button', { name: /^Changes/ }))
     await user.type(await screen.findByLabelText('Commit message'), 'Fix parser')
-    await user.click(screen.getByRole('button', { name: 'Commit 1 files' }))
+    await user.click(screen.getByRole('button', { name: 'Commit 1 file' }))
     await waitFor(() => expect(api.commit).toHaveBeenCalledWith('Fix parser', false))
     expect(api.stage).not.toHaveBeenCalled()
     expect(api.unstage).not.toHaveBeenCalled()
@@ -36,8 +39,9 @@ describe('Workspace index actions', () => {
     const api = fixture(); const user = userEvent.setup()
     vi.mocked(api.commit).mockRejectedValue(new Error('pre-commit hook rejected this commit'))
     render(<App api={api} session={false} />)
+    await user.click(await screen.findByRole('button', { name: /^Changes/ }))
     await user.type(await screen.findByLabelText('Commit message'), 'Keep my draft')
-    await user.click(screen.getByRole('button', { name: 'Commit 1 files' }))
+    await user.click(screen.getByRole('button', { name: 'Commit 1 file' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('pre-commit hook rejected')
     expect(screen.getByLabelText('Commit message')).toHaveValue('Keep my draft')
   })

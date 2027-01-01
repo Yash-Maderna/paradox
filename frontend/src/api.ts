@@ -32,6 +32,14 @@ export function createApi(record: (commands: GitCommand[]) => void): WorkspaceAp
     stage: selection => post('stage', selection),
     unstage: selection => post('unstage', selection),
     commit: (message, amend) => post('commit', { message, amend }),
+    loops: {
+      overview: signal => request('loops', { signal }),
+      versions: (path, signal) => request(`loops/file?${new URLSearchParams({ path })}`, { signal }),
+      compare: (path, left, right, signal) => request(`loops/compare?${new URLSearchParams(right ? { path, left, right } : { path, left })}`, { signal }),
+      rewind: (path, version) => post('loops/rewind', { path, version }),
+      keep: (path, id, keep) => post('loops/keep', { path, id, keep }),
+      protect: () => post('loops/protect', {}),
+    },
   }
 }
 

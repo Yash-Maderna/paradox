@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { CommitIcon, FileIcon, ReloadIcon, PlusIcon, MinusIcon, SunIcon, MoonIcon, ChevronRightIcon } from '@radix-ui/react-icons'
+import { CommitIcon, CounterClockwiseClockIcon, DotsHorizontalIcon, FileIcon, ReloadIcon, PlusIcon, MinusIcon, SunIcon, MoonIcon, ChevronRightIcon } from '@radix-ui/react-icons'
 import { ApiError, connectSession, createApi } from './api'
 import { DiffPanel } from './DiffPanel'
 import { displayPath, relativeDate, shortRef } from './format'
 import { deriveGraph } from './graph'
 import { GitWorkflows } from './GitWorkflows'
-import type { CommitDetail, Diff, DiffQuery, FileChange, GitCommand, GraphPage, Selection, Status, WorkspaceApi } from './types'
+import { GoBack } from './GoBack'
+import { protectionText } from './timeline'
+import type { CommitDetail, Diff, DiffQuery, FileChange, GitCommand, GraphPage, LoopOverview, Selection, Status, WorkspaceApi } from './types'
 
 function errorMessage(error: unknown) { return error instanceof Error ? error.message : 'The operation could not finish.' }
 function changed(value: string) { return value !== '.' && value !== ' ' && value !== '' }
@@ -19,7 +21,8 @@ export function App({ api: suppliedApi, session = true }: { api?: WorkspaceApi; 
   const [graph, setGraph] = useState<GraphPage | null>(null)
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined])
   const [page, setPage] = useState(0)
-  const [tab, setTab] = useState<'graph' | 'changes' | 'workflows'>('changes')
+  const [tab, setTab] = useState<'back' | 'graph' | 'changes' | 'workflows'>('back')
+  const [overview, setOverview] = useState<LoopOverview | null>(null)
   const [workflowsOpened, setWorkflowsOpened] = useState(false)
   const [detail, setDetail] = useState<CommitDetail | null>(null)
   const [query, setQuery] = useState<DiffQuery | null>(null)
@@ -61,6 +64,22 @@ export function App({ api: suppliedApi, session = true }: { api?: WorkspaceApi; 
     return () => controller.abort()
   }, [api, query, revision])
 
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    async function read() {
+      if (!document.hidden) {
+        try { const next = await api.loops.overview(controller.signal); if (!controller.signal.aborted) setOverview(next) }
+        // A busy store answers on the next turn; anything else must not keep claiming protection.
+        catch (reason) { if (!controller.signal.aborted && !(reason instanceof ApiError && reason.code === 'operation_busy')) setOverview(null) }
+      }
+      if (!controller.signal.aborted) timer = setTimeout(() => void read(), 10_000)
+    }
+    void read()
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [api, revision])
+  const report = useCallback((reason: unknown) => setError(errorMessage(reason)), [])
+
   function refresh() { setError(''); setPage(0); setCursors([undefined]); setRevision(value => value + 1) }
   async function mutate(action: () => Promise<unknown>, success: string) {
     if (busy) return
@@ -88,26 +107,32 @@ export function App({ api: suppliedApi, session = true }: { api?: WorkspaceApi; 
     amendDialog.current?.close()
     await mutate(async () => { await api.commit(message, amend); setMessage(''); setAmend(false); setQuery(null); setDiff(null) }, amend ? 'Commit amended. The previous commit remains available in Git’s reflog.' : 'Commit created from the index.')
   }
+  const protection = protectionText(overview, !session || connection !== 'closed')
+  const unsafe = overview?.protection.state === 'missed' || overview?.protection.state === 'off'
+  const uncovered = status?.files.filter(file => file.untracked).length ?? 0
+  const title = tab === 'back' ? 'Go back' : tab === 'changes' ? 'Changes' : tab === 'workflows' ? 'More' : 'History'
   const staged = status?.files.filter(file => !file.untracked && changed(file.index_status)) ?? []
   const working = status?.files.filter(file => file.untracked || changed(file.worktree_status)) ?? []
 
   return <div className="workspace">
     <aside className="sidebar"><a className="brand" href="/" aria-label="Paradox workspace"><svg width="27" height="27" viewBox="0 0 28 28" fill="none" aria-hidden="true"><path d="M5 22V6h10a6 6 0 0 1 0 12H9M10 22V11h5a1 1 0 0 1 0 2h-5" stroke="currentColor" strokeWidth="2" /></svg>paradox<span className="version">local</span></a>
       <div className="repo-label"><span className="eyebrow">WORKSPACE</span><strong title={status?.repo.root}>{status?.repo.name ?? 'Connecting…'}</strong><span className="mono muted truncate">{status?.repo.branch ?? (status?.repo.unborn ? 'No commits yet' : 'Detached HEAD')}</span></div>
-      <nav aria-label="Workspace"><button aria-current={tab === 'changes' ? 'page' : undefined} onClick={() => { setTab('changes'); setDetail(null); setQuery(null); setDiff(null) }}><FileIcon />Changes<span className="count">{status?.files.length ?? '—'}</span></button><button aria-current={tab === 'graph' ? 'page' : undefined} onClick={() => { setTab('graph'); setQuery(null); setDiff(null) }}><CommitIcon />History</button><button aria-current={tab === 'workflows' ? 'page' : undefined} onClick={() => { setWorkflowsOpened(true); setTab('workflows') }}><CommitIcon />Git workflows</button></nav>
-      <div className="sidebar-note"><span className={`status-dot ${connection === 'connected' ? 'online' : ''}`} />{connection === 'connected' ? 'Local session' : connection === 'closed' ? 'Session disconnected' : 'Connecting session'}<p>Git on your machine.<br />Your files stay here.</p></div>
+      <nav aria-label="Workspace"><button aria-current={tab === 'back' ? 'page' : undefined} onClick={() => { setTab('back'); setQuery(null); setDiff(null) }}><CounterClockwiseClockIcon />Go back</button><button aria-current={tab === 'changes' ? 'page' : undefined} onClick={() => { setTab('changes'); setDetail(null); setQuery(null); setDiff(null) }}><FileIcon />Changes<span className="count">{status?.files.length ?? '—'}</span></button><button aria-current={tab === 'graph' ? 'page' : undefined} onClick={() => { setTab('graph'); setQuery(null); setDiff(null) }}><CommitIcon />History</button><button aria-current={tab === 'workflows' ? 'page' : undefined} onClick={() => { setWorkflowsOpened(true); setTab('workflows') }}><DotsHorizontalIcon />More</button></nav>
+      <section className={`guard ${protection.tone}`} aria-label="Protection"><strong><span className="status-dot" />{protection.title}</strong><p>{protection.text}</p>{uncovered > 0 && <p>{uncovered} new {uncovered === 1 ? 'file or folder is' : 'files or folders are'} not covered until you stage {uncovered === 1 ? 'it' : 'them'} in Changes.</p>}</section>
+      <div className="sidebar-note"><span className={`status-dot ${connection === 'connected' ? 'online' : ''}`} />{connection === 'connected' ? 'Local session' : connection === 'closed' ? 'Session disconnected' : 'Connecting session'}</div>
     </aside>
-    <main className="main"><header className="topbar"><div><span className="muted">Workspace</span><ChevronRightIcon /><h1>{tab === 'changes' ? 'Changes' : tab === 'workflows' ? 'Git workflows' : 'History'}</h1></div><div className="toolbar"><button className="icon-button" aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`} onClick={toggleTheme}>{theme === 'dark' ? <SunIcon /> : <MoonIcon />}</button><button disabled={busy} onClick={refresh}><ReloadIcon />Refresh</button></div></header>
+    <main className="main"><header className="topbar"><div><span className="muted">Workspace</span><ChevronRightIcon /><h1>{title}</h1></div><div className="toolbar"><button className="icon-button" aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`} onClick={toggleTheme}>{theme === 'dark' ? <SunIcon /> : <MoonIcon />}</button><button disabled={busy} onClick={refresh}><ReloadIcon />Refresh</button></div></header>
+      {unsafe && <div className="banner unsafe"><span><strong>New saves are not being kept.</strong> {overview?.protection.state === 'missed' ? 'Some files changed and no copy was saved.' : 'Paradox is not watching this project yet.'}</span><button className="primary" disabled={busy} onClick={() => void mutate(async () => { setOverview(await api.loops.protect()) }, 'Saving is on for this project. It stops by itself after a long quiet time, and this page will tell you.')}>Fix it</button></div>}
       {error && <div role="alert" className="banner error">{error}<button onClick={() => setError('')}>Dismiss</button></div>}
       {notice && <div role="status" className="banner notice">{notice}</div>}
       {connection === 'closed' && session && <div className="banner error">Session ended. Run <code>paradox ui</code> again to reconnect.</div>}
-      {loading ? <div className="loading" role="status">Opening local repository…</div> : !status ? <div className="empty"><h2>Workspace unavailable</h2><p>Start this interface with <code>paradox ui</code> from a Git repository.</p><button onClick={refresh}>Try again</button></div> : <div className="content" hidden={tab === 'workflows'}>
+      {loading ? <div className="loading" role="status">Opening local repository…</div> : !status ? <div className="empty"><h2>Workspace unavailable</h2><p>Start this interface with <code>paradox ui</code> from a Git repository.</p><button onClick={refresh}>Try again</button></div> : tab === 'back' ? <GoBack api={api.loops} overview={overview} busy={busy} theme={theme} onBusy={setBusy} onChanged={refresh} report={report} /> : <div className="content" hidden={tab === 'workflows'}>
         {tab === 'changes' ? <>
-          <aside className="files-pane"><header className="pane-heading"><div><span className="eyebrow">WORKING DIRECTORY</span><h2>{status.files.length} changed files</h2></div></header>
+          <aside className="files-pane"><header className="pane-heading"><div><span className="eyebrow">WORKING DIRECTORY</span><h2>{status.files.length} changed {status.files.length === 1 ? 'file' : 'files'}</h2></div></header>
             <FileList title="Staged" files={staged} selected={query} view="staged" busy={busy} select={selectFile} apply={apply} />
             <FileList title="Unstaged" files={working} selected={query} view="working" busy={busy} select={selectFile} apply={apply} />
             {!status.files.length && <div className="empty"><h3>Working tree clean</h3><p>Your next changes will appear here. Refresh after saving.</p></div>}
-            <form className="commit-form" onSubmit={event => { event.preventDefault(); if (amend) amendDialog.current?.showModal(); else void commit() }}><label htmlFor="commit-message">Commit message</label><textarea id="commit-message" rows={4} placeholder="Describe this change…" value={message} onChange={event => setMessage(event.target.value)} required disabled={busy} /><label className="checkbox"><input type="checkbox" checked={amend} disabled={busy || !status.repo.head} onChange={event => setAmend(event.target.checked)} />Amend latest commit</label><p className="muted">Commits use staged contents. Message markers are stripped from the index.</p><button className="primary" disabled={busy || !message.trim() || (!staged.length && !amend)} type="submit"><CommitIcon />{busy ? 'Working…' : amend ? 'Amend commit' : `Commit ${staged.length} files`}</button></form>
+            <form className="commit-form" onSubmit={event => { event.preventDefault(); if (amend) amendDialog.current?.showModal(); else void commit() }}><label htmlFor="commit-message">Commit message</label><textarea id="commit-message" rows={4} placeholder="Describe this change…" value={message} onChange={event => setMessage(event.target.value)} required disabled={busy} /><label className="checkbox"><input type="checkbox" checked={amend} disabled={busy || !status.repo.head} onChange={event => setAmend(event.target.checked)} />Amend latest commit</label><p className="muted">Commits use staged contents. Message markers are stripped from the index.</p><button className="primary" disabled={busy || !message.trim() || (!staged.length && !amend)} type="submit"><CommitIcon />{busy ? 'Working…' : amend ? 'Amend commit' : `Commit ${staged.length} ${staged.length === 1 ? 'file' : 'files'}`}</button></form>
           </aside>
           <div className="viewer">{query ? diff ? <DiffPanel key={diff.token + diff.view + diff.path} diff={diff} busy={busy} theme={theme} apply={apply} /> : <div className="loading" role="status">Reading file diff…</div> : <div className="empty"><FileIcon width={28} height={28} /><h2>Review a change</h2><p>Select a file to compare its contents.<br />Stage whole files, individual hunks, or selected lines.</p><span className="shortcut-hint">Working tree → Index → Commit</span></div>}</div>
         </> : <><section className="history-pane"><header className="pane-heading"><div><span className="eyebrow">COMMIT GRAPH</span><h2>{status.repo.branch ?? 'Repository history'}</h2></div><span className="muted">Page {page + 1}</span></header><Graph key={page} graph={graph} selected={detail?.sha} select={selectCommit} /><footer className="pagination"><button disabled={busy || page === 0} onClick={() => void turnPage(page - 1)}>Newer</button><span className="muted">{graph?.commits.length ?? 0} commits</span><button disabled={busy || !graph?.next_cursor} onClick={() => void turnPage(page + 1)}>Older</button></footer></section>
