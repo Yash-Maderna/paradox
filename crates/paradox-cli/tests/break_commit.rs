@@ -243,3 +243,95 @@ fn a_file_name_that_is_not_utf8_does_not_block_commits() {
         .unwrap();
     assert!(!String::from_utf8_lossy(&output.stdout).contains("//> note"));
 }
+
+#[test]
+fn setting_up_again_without_the_record_never_makes_a_hook_call_itself() {
+    let root = started(&[("a.ts", "one\n")]);
+    let root = root.path();
+    hook(
+        &root.join(".git/hooks/pre-commit"),
+        "#!/bin/sh\necho ran >> own-hook-ran\n",
+    );
+    ok(px(root, &["init"]));
+    for _ in 0..2 {
+        fs::remove_dir_all(root.join(".git/paradox")).unwrap();
+        ok(px(root, &["init"]));
+        let original = root.join(".git/hooks/pre-commit.paradox-original");
+        assert!(fs::read_to_string(original).unwrap().contains("own-hook-ran"));
+    }
+    fs::write(root.join("a.ts"), "//> note\ntwo\n").unwrap();
+    git(root, &["commit", "-qam", "two"]);
+    assert_eq!(
+        fs::read_to_string(root.join("own-hook-ran")).unwrap(),
+        "ran\n"
+    );
+    assert_eq!(git(root, &["show", "HEAD:a.ts"]), "two\n");
+    ok(px(root, &["init", "--uninstall"]));
+    let own = fs::read_to_string(root.join(".git/hooks/pre-commit")).unwrap();
+    assert!(own.contains("own-hook-ran"));
+    assert!(!root.join(".git/hooks/post-commit").exists());
+}
+
+#[test]
+fn uninstall_says_when_hooks_stay() {
+    let root = started(&[]);
+    let root = root.path();
+    ok(px(root, &["init"]));
+    git(root, &["config", "core.hooksPath", ".git/other"]);
+    let output = px(root, &["init", "--uninstall"]);
+    assert!(errors(&output).contains("stays"), "{}", errors(&output));
+}
+
+#[test]
+fn a_private_note_in_an_old_encoding_is_not_committed() {
+    let root = started(&[("a.ts", "one\n")]);
+    let root = root.path();
+    fs::write(root.join("a.ts"), b"//> \xe9t\xe9\ntwo\n").unwrap();
+    ok(px(root, &["commit", "-m", "two"]));
+    assert_eq!(git(root, &["show", "HEAD:a.ts"]), "two\n");
+}
+
+/// Without the program the hook itself looks for notes, by the same rules.
+#[test]
+fn the_hook_without_its_program_knows_notes_from_real_text() {
+    let root = started(&[]);
+    let root = root.path();
+    ok(px(root, &["init"]));
+    for name in ["pre-commit", "post-commit"] {
+        let path = root.join(".git/hooks").join(name);
+        let text = fs::read_to_string(&path).unwrap();
+        let text: String = text
+            .lines()
+            .map(|line| {
+                if line.starts_with("paradox_exe=") {
+                    "paradox_exe=/gone/paradox-program\n".to_owned()
+                } else {
+                    format!("{}\n", line.replace("command -v paradox", "command -v gone-paradox"))
+                }
+            })
+            .collect();
+        hook(&path, &text);
+    }
+    for (name, text, stops) in [
+        ("err.txt", "--> src/main.rs:3\n", false),
+        ("q.md", "#> quoted\n", false),
+        ("plain.ts", "code\n", false),
+        ("note.ts", "//> private\ncode\n", true),
+        ("bom.ts", "\u{feff}//> private\ncode\n", true),
+        ("note.md", "<!--> private -->\ntext\n", true),
+        ("note.txt", "//> private\ntext\n", true),
+    ] {
+        fs::write(root.join(name), text).unwrap();
+        git(root, &["add", name]);
+        let output = command(root, "git")
+            .args(["commit", "-qm", name])
+            .output()
+            .unwrap();
+        assert_eq!(!output.status.success(), stops, "{name}: {}", errors(&output));
+        git(root, &["rm", "-qf", "--cached", "--ignore-unmatch", name]);
+        fs::remove_file(root.join(name)).unwrap();
+        if !stops {
+            git(root, &["reset", "-q", "--hard", "HEAD"]);
+        }
+    }
+}

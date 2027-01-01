@@ -346,3 +346,17 @@ fn a_file_name_that_is_not_utf8_does_not_break_the_status() {
     let status = ui_git::status(f.repo()).unwrap();
     assert_eq!(status["files"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn changing_the_only_line_of_a_file_without_a_last_break_works_both_ways() {
+    for (old, new) in [("old", "new"), ("a\nold", "a\nnew"), ("old", "new\n"), ("old\n", "new")] {
+        let f = Fixture::new();
+        f.initial(old);
+        f.write("a.ts", new);
+        f.git(&["config", "diff.suppressBlankEmpty", "true"]);
+        f.lines(&f.diff("working"), &["old", "new"], false);
+        assert_eq!(f.git(&["show", ":a.ts"]), new);
+        f.lines(&f.diff("staged"), &["old", "new"], true);
+        assert_eq!(f.git(&["show", ":a.ts"]), old);
+    }
+}

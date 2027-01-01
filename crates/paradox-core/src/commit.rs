@@ -236,7 +236,10 @@ pub fn execute_commit(
     let preview = has_option(
         &args,
         None,
-        &["--dry-run", "--short", "--porcelain", "--long"],
+        &[
+            "--dr", "--dry", "--dry-", "--dry-r", "--dry-ru", "--dry-run", "--short", "--porcelain",
+            "--long",
+        ],
     );
     // With -p and --interactive the person picks the changes themselves.
     let picking = has_option(&args, Some('p'), &["--patch", "--interactive"]);
@@ -293,7 +296,9 @@ pub fn execute_commit(
     if code == 0
         && !preview
         && let Ok(updated) = Repo::discover(&repo.globals)
-        && let Err(error) = LoopStore::open(updated).and_then(|mut store| store.purge().map(|_| ()))
+        && let Err(error) = LoopStore::try_open(updated, std::time::Duration::from_secs(3))
+            .and_then(|store| store.context("another Paradox command is busy"))
+            .and_then(|mut store| store.purge().map(|_| ()))
     {
         crate::store::log_at(&log, &format!("post-commit purge: {error:#}"));
     }
@@ -319,7 +324,14 @@ pub fn only_notes_were_staged(repo: &Repo) -> Result<bool> {
         return Ok(false);
     }
     let status = repo
-        .background(&["diff", "--cached", "--quiet", "--no-ext-diff", "HEAD"])
+        .background(&[
+            "diff",
+            "--cached",
+            "--quiet",
+            "--no-ext-diff",
+            "--ignore-submodules=none",
+            "HEAD",
+        ])
         .status()?;
     Ok(status.success())
 }
