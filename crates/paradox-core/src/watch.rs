@@ -393,6 +393,22 @@ struct Coverage {
     index: PathBuf,
     root: PathBuf,
     uncovered: usize,
+    /// Which folder a watch belongs to, as a name can get a new folder.
+    known: HashMap<PathBuf, (u64, u64)>,
+    /// On macOS every new watch interrupts all others for a moment.
+    interrupted: bool,
+}
+
+/// Tells one folder from another with the same name, where the system can.
+fn identity(_folder: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::symlink_metadata(_folder).ok()?;
+        meta.is_dir().then(|| (meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    None
 }
 
 /// Every folder on the way to a file: removing any of them ends its watch.
@@ -419,7 +435,26 @@ impl Coverage {
             ),
             root: normalized(&repo.root),
             uncovered: 0,
+            known: HashMap::new(),
+            interrupted: false,
         })
+    }
+
+    fn watch(&mut self, folder: &Path, watcher: &mut RecommendedWatcher) -> notify::Result<()> {
+        self.interrupted = true;
+        // Before the watch: a folder replaced in between is then seen as new.
+        let identity = identity(folder);
+        watcher.watch(folder, RecursiveMode::NonRecursive)?;
+        if let Some(identity) = identity {
+            self.known.insert(folder.to_path_buf(), identity);
+        }
+        Ok(())
+    }
+
+    fn unwatch(&mut self, folder: &Path, watcher: &mut RecommendedWatcher) -> notify::Result<()> {
+        self.interrupted = true;
+        self.known.remove(folder);
+        watcher.unwatch(folder)
     }
 
     /// The system's watch belongs to the folder itself, not to its name. When a
@@ -437,19 +472,28 @@ impl Coverage {
             .watched
             .iter()
             .filter(|watched| watched.starts_with(path))
+            .filter(|watched| {
+                let known = self.known.get(*watched);
+                known.is_none() || identity(watched).as_ref() != known
+            })
             .cloned()
             .collect();
+        let replaced = !lost.is_empty();
         for folder in lost {
-            let _ = watcher.unwatch(&folder);
+            let _ = self.unwatch(&folder, watcher);
             self.watched.remove(&folder);
         }
         let wanted: Vec<_> = folders(self.files.inside(&relative))
             .into_iter()
             .filter(|folder| folder.starts_with(&relative))
             .filter_map(|folder| self.directory(folder))
+            .filter(|folder| !self.watched.contains(folder))
             .collect();
+        if !replaced && wanted.is_empty() {
+            return None;
+        }
         for folder in wanted {
-            if watcher.watch(&folder, RecursiveMode::NonRecursive).is_ok() {
+            if self.watch(&folder, watcher).is_ok() {
                 self.watched.insert(folder);
             }
         }
@@ -497,8 +541,9 @@ impl Coverage {
             }
         }
         directories.extend(controls);
-        for path in self.watched.difference(&directories) {
-            if let Err(error) = watcher.unwatch(path) {
+        let gone: Vec<_> = self.watched.difference(&directories).cloned().collect();
+        for path in &gone {
+            if let Err(error) = self.unwatch(path, watcher) {
                 log_at(
                     &repo.store,
                     &format!("watch unwatch {}: {error}", path.display()),
@@ -506,8 +551,9 @@ impl Coverage {
             }
         }
         let mut active: BTreeSet<_> = self.watched.intersection(&directories).cloned().collect();
-        for path in directories.difference(&self.watched) {
-            match watcher.watch(path, RecursiveMode::NonRecursive) {
+        let new: Vec<_> = directories.difference(&self.watched).cloned().collect();
+        for path in &new {
+            match self.watch(path, watcher) {
                 Ok(()) => {
                     active.insert(path.clone());
                 }
@@ -542,13 +588,13 @@ impl Coverage {
 }
 
 /// Windows drops changes when many come at once, and the library that watches
-/// does not tell. So the neighbours of a changed file are looked at as well.
+/// does not tell. macOS can miss some while another folder is added. So the neighbours of a changed file are looked at as well.
 fn looks_at_neighbours() -> bool {
     #[cfg(feature = "fault-injection")]
     if std::env::var_os("PARADOX_TEST_WATCH_LOSE").is_some() {
         return true;
     }
-    cfg!(windows)
+    cfg!(any(windows, target_os = "macos"))
 }
 
 /// Lets a test lose the event of one file, as a busy Windows does.
@@ -701,6 +747,8 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
     let neighbours = looks_at_neighbours();
     let mut touched: HashSet<String> = HashSet::new();
     let mut touched_at: Option<(Instant, Instant)> = None;
+    let mut look_at_all = false;
+    coverage.interrupted = false;
     let result = (|| -> Result<()> {
         loop {
             let clock = Instant::now();
@@ -725,22 +773,27 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
             });
             if look_due.is_some_and(|due| stopping || clock >= due) {
                 touched_at = None;
-                let names: Vec<_> = touched
-                    .drain()
-                    .flat_map(|folder| {
-                        let start = if folder.is_empty() {
-                            0
-                        } else {
-                            folder.len() + 1
-                        };
-                        coverage
-                            .files
-                            .inside(&folder)
-                            .filter(move |name| !name[start..].contains('/'))
-                            .map(str::to_owned)
-                            .collect::<Vec<_>>()
-                    })
-                    .collect();
+                let names: Vec<_> = if std::mem::take(&mut look_at_all) {
+                    touched.clear();
+                    coverage.files.iter().map(str::to_owned).collect()
+                } else {
+                    touched
+                        .drain()
+                        .flat_map(|folder| {
+                            let start = if folder.is_empty() {
+                                0
+                            } else {
+                                folder.len() + 1
+                            };
+                            coverage
+                                .files
+                                .inside(&folder)
+                                .filter(move |name| !name[start..].contains('/'))
+                                .map(str::to_owned)
+                                .collect::<Vec<_>>()
+                        })
+                        .collect()
+                };
                 match LoopStore::open(repo.clone()).and_then(|store| store.changed_unseen(&names)) {
                     Ok(changed) => {
                         for name in changed {
@@ -1075,6 +1128,12 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         if let Err(error) = persist_status(&repo, &state) {
                             log_at(&repo.store, &format!("watch status: {error:#}"));
                         }
+                    }
+                    if std::mem::take(&mut coverage.interrupted) && cfg!(target_os = "macos") {
+                        look_at_all = true;
+                        let clock = Instant::now();
+                        touched_at =
+                            Some((touched_at.map_or(clock, |(first, _)| first), clock));
                     }
                 }
                 None => {
