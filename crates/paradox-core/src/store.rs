@@ -790,7 +790,8 @@ impl LoopStore {
                 }
                 changed.push((path.clone(), meta.clone()));
             }
-            if changed.len() > 1 {
+            // Measured: on Windows a look at everything gains nothing from it.
+            if changed.len() > 1 && !(all && cfg!(windows)) {
                 self.write_ahead(&changed);
             }
         }
