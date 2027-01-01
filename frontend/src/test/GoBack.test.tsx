@@ -37,6 +37,11 @@ describe('Timeline', () => {
   it('runs oldest first, makes the last commit a place to go back to and marks older ones', () => {
     expect(buildTimeline(history).map(item => item.key)).toEqual(['1', 'a', 'HEAD', '2', '3'])
   })
+  it('tells versions of the same minute apart', () => {
+    const second = (id: number, at: number) => ({ ...history.versions[0], id, time: new Date(2026, 0, 5, 9, 30, at).getTime() })
+    const names = buildTimeline({ ...history, commits: [], versions: [second(2, 40), second(1, 10)] }).map(item => item.type === 'point' ? item.when : '')
+    expect(new Set(names).size).toBe(2)
+  })
   it('starts on the newest version that differs from the file now', () => {
     expect(defaultVersion(history)).toBe('2')
     expect(defaultVersion({ ...history, versions: [history.versions[0]] })).toBe('HEAD')

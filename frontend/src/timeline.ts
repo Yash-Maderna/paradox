@@ -20,7 +20,13 @@ export function buildTimeline(history: FileVersions): TimelineItem[] {
     else if (commit.time >= oldest) items.push({ type: 'commit', key: commit.sha, time: commit.time, subject: commit.subject })
   })
   // Saved versions arrive newest first; equal times keep their saved order.
-  return items.sort((a, b) => a.time - b.time || Number(a.key) - Number(b.key) || 0)
+  items.sort((a, b) => a.time - b.time || Number(a.key) - Number(b.key) || 0)
+  // "Go back to 6:46 PM" must name one version, so these show their seconds.
+  const points = items.filter((item): item is TimelinePoint => item.type === 'point')
+  const same = new Map<string, number>()
+  for (const point of points) same.set(point.when, (same.get(point.when) ?? 0) + 1)
+  for (const point of points) if (same.get(point.when)! > 1) point.when = clock(point.time, true)
+  return items
 }
 
 /** The newest version that differs from the file as it is now. */
