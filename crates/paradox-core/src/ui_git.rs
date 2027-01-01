@@ -707,12 +707,10 @@ fn selected_patch(
         // A last line without a line break gets one when something follows it.
         let mut at = 0;
         while at + 1 < body.len() {
-            let follows = body[at + 2..]
-                .iter()
-                .any(|line| {
-                    !line.starts_with('\\')
-                        && !line.starts_with(if body[at].starts_with('-') { '+' } else { '-' })
-                });
+            let follows = body[at + 2..].iter().any(|line| {
+                !line.starts_with('\\')
+                    && !line.starts_with(if body[at].starts_with('-') { '+' } else { '-' })
+            });
             if no_newline(body.get(at + 1)) && at + 2 < body.len() && follows {
                 let line = body[at].clone();
                 if let Some(text) = line.strip_prefix(' ') {

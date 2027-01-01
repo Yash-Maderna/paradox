@@ -349,7 +349,12 @@ fn a_file_name_that_is_not_utf8_does_not_break_the_status() {
 
 #[test]
 fn changing_the_only_line_of_a_file_without_a_last_break_works_both_ways() {
-    for (old, new) in [("old", "new"), ("a\nold", "a\nnew"), ("old", "new\n"), ("old\n", "new")] {
+    for (old, new) in [
+        ("old", "new"),
+        ("a\nold", "a\nnew"),
+        ("old", "new\n"),
+        ("old\n", "new"),
+    ] {
         let f = Fixture::new();
         f.initial(old);
         f.write("a.ts", new);

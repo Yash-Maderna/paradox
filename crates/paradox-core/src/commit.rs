@@ -237,7 +237,14 @@ pub fn execute_commit(
         &args,
         None,
         &[
-            "--dr", "--dry", "--dry-", "--dry-r", "--dry-ru", "--dry-run", "--short", "--porcelain",
+            "--dr",
+            "--dry",
+            "--dry-",
+            "--dry-r",
+            "--dry-ru",
+            "--dry-run",
+            "--short",
+            "--porcelain",
             "--long",
         ],
     );
