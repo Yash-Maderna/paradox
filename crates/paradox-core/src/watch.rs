@@ -1175,8 +1175,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     if std::mem::take(&mut coverage.interrupted) && cfg!(target_os = "macos") {
                         look_at_all = true;
                         let clock = Instant::now();
-                        touched_at =
-                            Some((touched_at.map_or(clock, |(first, _)| first), clock));
+                        touched_at = Some((touched_at.map_or(clock, |(first, _)| first), clock));
                     }
                 }
                 None => {
