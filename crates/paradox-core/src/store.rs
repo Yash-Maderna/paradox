@@ -536,11 +536,11 @@ impl LoopStore {
     }
 
     /// Which of these files differ from what was last seen of them.
-    pub(crate) fn changed_unseen(&self, paths: &[String]) -> Result<Vec<String>> {
+    pub(crate) fn changed_unseen(&self, paths: &[&str]) -> Result<Vec<String>> {
         let mut changed = Vec::new();
         let mut unknown = Vec::new();
         let mut checked = HashSet::new();
-        for path in paths {
+        for &path in paths {
             if self.denied(path) {
                 continue;
             }
@@ -549,13 +549,13 @@ impl LoopStore {
             };
             match (meta, self.cache(path)?) {
                 (None, None) => {}
-                (None, Some(_)) => changed.push(path.clone()),
+                (None, Some(_)) => changed.push(path.to_owned()),
                 (Some(meta), Some(seen)) if (seen.0, seen.1) == stamp(&meta)? => {}
                 (Some(_), Some(seen)) if !seen.2.is_empty() => {
-                    changed.push(path.clone());
+                    changed.push(path.to_owned());
                 }
                 // An empty hash means: as in Git when last seen.
-                (Some(meta), _) => unknown.push((path.clone(), stamp(&meta)?)),
+                (Some(meta), _) => unknown.push((path.to_owned(), stamp(&meta)?)),
             }
         }
         if !unknown.is_empty() {
