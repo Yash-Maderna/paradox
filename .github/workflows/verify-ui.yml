@@ -23,7 +23,7 @@ jobs:
       - uses: ./.github/actions/frontend
       - uses: dtolnay/rust-toolchain@stable
         with: { components: 'rustfmt, clippy' }
-      - run: cargo fmt --all && git diff
+      - run: cargo fmt --all --check
       - run: cargo test --workspace --locked --features paradox-cli/fault-injection --no-fail-fast
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
         if: always()
@@ -38,3 +38,14 @@ jobs:
         working-directory: frontend
       - run: PARADOX_BIN="$GITHUB_WORKSPACE/target/debug/paradox" PLAYWRIGHT_CHANNEL=chromium npm run test:e2e
         working-directory: frontend
+      - run: PARADOX_BIN="$GITHUB_WORKSPACE/target/debug/paradox" PLAYWRIGHT_CHANNEL=chromium npx playwright test -g 'two commits in one' --repeat-each 15
+        working-directory: frontend
+  without-the-fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          sed -i '/GIT_OPTIONAL_LOCKS/d' crates/paradox-core/src/repo.rs
+          if cargo test --locked -p paradox-core --test ui_git looking_at > out.txt 2>&1; then cat out.txt; exit 1; fi
+          cat out.txt; grep -q 'looking_at_the_status_never_locks_or_rewrites_the_index ... FAILED' out.txt
