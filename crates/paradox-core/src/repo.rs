@@ -132,13 +132,21 @@ impl Repo {
     }
 
     pub fn git(&self, args: &[&str]) -> Result<Output> {
-        Self::finish(self.command(args))
+        Self::finish(self.background(args))
+    }
+
+    /// Paradox's own look at the repository. `git status` would otherwise
+    /// briefly lock the index and make a simultaneous `git add` or commit fail.
+    pub(crate) fn background(&self, args: &[&str]) -> std::process::Command {
+        let mut command = self.command(args);
+        command.env("GIT_OPTIONAL_LOCKS", "0");
+        command
     }
 
     /// Read history without downloading missing parts of a partial clone.
     /// Git before 2.45 rejects the matching option but ignores this variable.
     pub(crate) fn git_offline(&self, args: &[&str]) -> Result<Output> {
-        let mut command = self.command(args);
+        let mut command = self.background(args);
         command.env("GIT_NO_LAZY_FETCH", "1");
         Self::finish(command)
     }
