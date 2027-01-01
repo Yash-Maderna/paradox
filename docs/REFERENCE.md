@@ -391,8 +391,8 @@ that repository on exit. It enforces the same stored per-OS ceiling.
 
 Rebase conflict continuation has one safety restriction: remove any line-1 AI
 message marker from each resolved working file and stage it again before using
-Continue. This check is made by the browser page; `git rebase --continue` in a
-terminal commits what was staged, including a marker. The page refuses a marked resolution without changing files or the
+Continue. The browser page and `paradox rebase --continue` check this; plain
+`git rebase --continue` commits what was staged, including a marker. They refuse a marked resolution without changing files or the
 index, because Git requires working/index equality and may select its commit
 tree before running commit hooks. A rebase `prepare-commit-msg` hook that changes
 the selected staged tree also stops continuation; that user hook may already

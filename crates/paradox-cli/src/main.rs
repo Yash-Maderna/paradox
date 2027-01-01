@@ -164,6 +164,10 @@ fn main() {
             return;
         }
         Route::Git => {
+            if let Some(refusal) = workflow::note_in_rebase(&args) {
+                eprintln!("paradox: {refusal}");
+                std::process::exit(1);
+            }
             safety::before_git(&args);
             paradox_core::git::passthrough(&args)
         }
