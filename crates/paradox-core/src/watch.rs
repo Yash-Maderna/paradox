@@ -541,6 +541,25 @@ impl Coverage {
     }
 }
 
+/// Windows drops changes when many come at once, and the library that watches
+/// does not tell. So the neighbours of a changed file are looked at as well.
+fn looks_at_neighbours() -> bool {
+    #[cfg(feature = "fault-injection")]
+    if std::env::var_os("PARADOX_TEST_WATCH_LOSE").is_some() {
+        return true;
+    }
+    cfg!(windows)
+}
+
+/// Lets a test lose the event of one file, as a busy Windows does.
+fn lost_for_test(_path: &Path) -> bool {
+    #[cfg(feature = "fault-injection")]
+    if let Some(name) = std::env::var_os("PARADOX_TEST_WATCH_LOSE") {
+        return _path.file_name() == Some(name.as_os_str());
+    }
+    false
+}
+
 fn idle_duration(minutes: u64) -> Option<Duration> {
     #[cfg(feature = "fault-injection")]
     if let Ok(value) = std::env::var("PARADOX_TEST_WATCH_IDLE_MS")
@@ -676,6 +695,12 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
     // After an error the files stay pending and are tried again, more slowly.
     let mut failures = 0_u32;
     let mut retry_at: Option<Instant> = None;
+    // Single files that could not be read, and how often that was so.
+    let mut attempts: HashMap<String, u32> = HashMap::new();
+    // Folders with changes, whose other files still have to be looked at.
+    let neighbours = looks_at_neighbours();
+    let mut touched: HashSet<String> = HashSet::new();
+    let mut touched_at: Option<(Instant, Instant)> = None;
     let result = (|| -> Result<()> {
         loop {
             let clock = Instant::now();
@@ -695,6 +720,47 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     log_at(&repo.store, &format!("watch bulk promotion: {error:#}"));
                 }
             }
+            let look_due = touched_at.map(|(first, last)| {
+                (last + Duration::from_secs(1)).min(first + Duration::from_secs(8))
+            });
+            if look_due.is_some_and(|due| stopping || clock >= due) {
+                touched_at = None;
+                let names: Vec<_> = touched
+                    .drain()
+                    .flat_map(|folder| {
+                        let start = if folder.is_empty() {
+                            0
+                        } else {
+                            folder.len() + 1
+                        };
+                        coverage
+                            .files
+                            .inside(&folder)
+                            .filter(move |name| !name[start..].contains('/'))
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                match LoopStore::open(repo.clone()).and_then(|store| store.changed_unseen(&names)) {
+                    Ok(changed) => {
+                        for name in changed {
+                            if pending.contains_key(&name) || attempts.contains_key(&name) {
+                                continue;
+                            }
+                            pending.insert(name.clone(), (clock, clock));
+                            recent.insert(name, clock);
+                            processed_time = processed_time.max(clock);
+                            last_change = last_change.max(clock);
+                        }
+                        if recent.len() > 50 && !bulk {
+                            bulk = true;
+                            bulk_started = Some(processed_time);
+                        }
+                    }
+                    Err(error) => log_at(&repo.store, &format!("watch neighbours: {error:#}")),
+                }
+                continue;
+            }
             // Something that never stops changing must not postpone every copy.
             let file_due = |&(first, last): &(Instant, Instant)| {
                 (last + Duration::from_millis(300)).min(first + Duration::from_secs(5))
@@ -711,7 +777,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 pending.values().map(file_due).min()
             }
             .map(|due| retry_at.filter(|_| !stopping).map_or(due, |at| due.max(at)));
-            if stopping && pending.is_empty() {
+            if stopping && pending.is_empty() && touched_at.is_none() {
                 break;
             }
             // Ordinary saves capture immediately after their own 300 ms
@@ -743,15 +809,38 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 }
                 // In groups, so a commit or an editor is not kept waiting until
                 // thousands of files are done.
+                let mut missed: Vec<String> = Vec::new();
                 for (number, group) in paths.chunks(50).enumerate() {
                     if number > 0 {
                         std::thread::sleep(Duration::from_millis(5));
                     }
-                    let result = Repo::discover(&repo.globals)
-                        .and_then(LoopStore::open)
-                        .and_then(|mut store| store.capture_watch(group, bulk));
+                    let capture = |group: &[PathBuf]| {
+                        Repo::discover(&repo.globals)
+                            .and_then(LoopStore::open)
+                            .and_then(|mut store| store.capture_watch(group, bulk))
+                    };
+                    let mut result = capture(group);
+                    // Within a burst try at once, so the files stay together.
+                    for _ in 0..3 {
+                        let Ok(first) = &mut result else { break };
+                        if !bulk || first.report.missed.is_empty() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                        let rest: Vec<_> = first
+                            .report
+                            .missed
+                            .iter()
+                            .map(|name| repo.root.join(name))
+                            .collect();
+                        let Ok(more) = capture(&rest) else { break };
+                        first.report.saved += more.report.saved;
+                        first.report.missed = more.report.missed;
+                        first.created.extend(more.created);
+                    }
                     match result {
                         Ok(capture) => {
+                            missed.extend(capture.report.missed);
                             state.loops_created += capture.report.saved as u64;
                             if bulk {
                                 bulk_owned.extend(capture.created);
@@ -780,8 +869,26 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     }
                     failures = 0;
                     retry_at = None;
+                    let missed: HashSet<_> = missed.into_iter().collect();
+                    if stopping && !missed.is_empty() {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
                     for name in eligible {
                         pending.remove(&name);
+                        if !missed.contains(&name) {
+                            attempts.remove(&name);
+                            continue;
+                        }
+                        // Another program can hold a file for a moment.
+                        let count = attempts.entry(name.clone()).or_insert(0);
+                        *count += 1;
+                        if *count > 8 {
+                            log_at(&repo.store, &format!("watch capture: gave up on {name}"));
+                            attempts.remove(&name);
+                            continue;
+                        }
+                        let at = Instant::now() + Duration::from_millis(125 << *count);
+                        pending.insert(name, (at, at));
                     }
                 }
                 if bulk {
@@ -803,7 +910,11 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 .is_empty()
                 .then(|| idle.map(|period| last_change + period))
                 .flatten();
-            let deadline = batch_due.into_iter().chain(idle_due).min();
+            let deadline = batch_due
+                .into_iter()
+                .chain(idle_due)
+                .chain(look_due)
+                .min();
             let timeout = deadline.map(|time| time.saturating_duration_since(clock));
             match receive(&receiver, timeout)? {
                 Some(Message::Stop) => stopping = true,
@@ -834,6 +945,9 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                             | EventKind::Modify(notify::event::ModifyKind::Name(_))
                     );
                     for path in &event.paths {
+                        if lost_for_test(path) {
+                            continue;
+                        }
                         let parent = path.parent().map(normalized);
                         let normalized_path = parent
                             .map(|p| p.join(path.file_name().unwrap_or_default()))
@@ -865,6 +979,12 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         if let Some(name) = coverage.relative(path) {
                             let clock = event_time;
                             processed_time = processed_time.max(clock);
+                            if neighbours {
+                                let folder = name.rsplit_once('/').map_or("", |(folder, _)| folder);
+                                touched.insert(folder.to_owned());
+                                touched_at =
+                                    Some((touched_at.map_or(clock, |(first, _)| first), clock));
+                            }
                             pending
                                 .entry(name.clone())
                                 .and_modify(|times| {
