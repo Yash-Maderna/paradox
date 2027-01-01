@@ -448,7 +448,10 @@ fn git_reported_rename_keeps_history_and_stale_message_rules() {
             .unwrap()
             .auto_label
     );
-    assert!(store.loops("a.ts").unwrap().is_empty());
+    // The copy made under the old name is found there too, the newer one is not.
+    let old_name = store.loops("a.ts").unwrap();
+    assert_eq!(old_name.len(), 1);
+    assert_eq!(old_name[0].id, original);
     store
         .rewind_file(Path::new("renamed.ts"), &original.to_string())
         .unwrap();
