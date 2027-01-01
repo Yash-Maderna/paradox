@@ -54,6 +54,8 @@ builds and tests on GitHub's Windows, Linux and macOS machines. After a successf
 run, download the matching `paradox-Windows-X64`, `paradox-Linux-X64` or macOS
 artifact from that run. Extract it and run the binary locally with Git on PATH.
 The macOS runner architecture is shown in the artifact name.
+The Linux artifact is built on the newest Ubuntu and needs a recent system and a
+processor with AVX2. Release downloads are built for older ones too.
 
 During M6, frontend development/builds use the owner's existing
 local Node/npm and local browser testing. The local Node version stays unchanged.
@@ -411,5 +413,9 @@ coverage warning if the inotify watch limit is too low; `--status` repeats it. R
 `fs.inotify.max_user_watches` with `sysctl` as the warning describes.
 A file that changes all the time is still saved every few seconds, and stopping
 first saves what is waiting. The session ends when its project folder is moved.
+A file that another program holds for a moment is tried again for about a minute.
+Windows can drop changes when many come at once, so the other files in a changed
+folder are checked there as well.
+
 Background notices go to `<git-common-dir>/paradox/watch-output.log`; capture errors go to
 `<git-common-dir>/paradox/log`. See the [M4.5 verification report](milestones/M4.5.md).
