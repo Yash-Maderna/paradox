@@ -83,7 +83,19 @@ pub fn status(repo: &Repo) -> Result<Option<Status>> {
             Ok(None)
         }
         Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
-            Ok(Some(read_status(repo)?))
+            match read_status(repo) {
+                Ok(state) => Ok(Some(state)),
+                // A session has no status file for a moment while it starts
+                // or stops, although it already or still holds the lock.
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            }
         }
         Err(error) => Err(error.into()),
     }
