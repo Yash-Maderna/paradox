@@ -6,7 +6,7 @@ jobs:
   watch:
     strategy:
       fail-fast: false
-      matrix: { os: [macos-15-intel] }
+      matrix: { os: [windows-latest] }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -18,12 +18,11 @@ jobs:
         run: |
           cargo test -q --locked -p paradox-cli --features fault-injection --test watch --no-run
           failed=0
-          for round in $(seq 1 25); do
-            for n in 1 2 3 4; do
-              cargo test --locked -p paradox-cli --features fault-injection --test watch -- cannot_be_read saves native > watch-$round-$n.txt 2>&1 & pids="$pids $!"
+          for round in 1 2 3 4; do
+            for n in 1 2 3; do
+              cargo test --locked -p paradox-cli --features fault-injection --test watch -- --show-output > watch-$round-$n.txt 2>&1 & pids="$pids $!"
             done
             for pid in $pids; do wait $pid || failed=1; done; pids=
           done
-          grep -h "test result" watch-*.txt | cut -c1-40 | sort | uniq -c
-          for f in $(grep -l panicked watch-*.txt | head -4); do echo "##### $f"; grep -A45 "panicked" $f || true; done
+          for f in watch-*.txt; do echo "##### $f"; grep -E "500 files took|slow:|test result" $f; grep -A25 "panicked" $f || true; done
           exit $failed
