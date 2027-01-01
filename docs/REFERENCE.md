@@ -323,7 +323,9 @@ Capture has separate accepted budgets on 50,000 tracked files: single-file saves
 under 50 ms and warm scans under 500 ms on Linux/macOS; under 100 ms and 1 second
 on Windows. The Windows allowance accounts for NTFS metadata, Defender and fsync
 costs. Atomic blob writes, fsync, SQLite `synchronous=FULL` and repository locking
-stay enabled. These measurements do not isolate the cost of Defender separately.
+stay enabled for single saves. Many files at once are written side by side and
+their index rows reach the disk together before the command or the watcher goes on.
+These measurements do not isolate the cost of Defender separately.
 [Capture baselines](../benchmarks/capture.csv) record every OS and enforce the
 smaller of its limit and its observed median plus 50% and 1 ms scheduling variance.
 Baselines never increase automatically. M4's Run-on-Save configuration uses

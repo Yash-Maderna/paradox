@@ -505,7 +505,58 @@ impl LoopStore {
         Ok(())
     }
 
+    /// Many files at once wait for the disk once, at the checkpoint that ends
+    /// the capture, instead of once for each file. After a power cut before
+    /// that, their rows and what was last seen of them go back together, so the
+    /// next look finds those files again.
     fn capture_inner(
+        &mut self,
+        inputs: &[std::path::PathBuf],
+        message: Option<&str>,
+    ) -> Result<CaptureReport> {
+        let several = inputs.len() != 1;
+        if several {
+            self.index.execute_batch("PRAGMA synchronous=NORMAL;")?;
+        }
+        let result = self.capture_files(inputs, message);
+        if several {
+            self.index.execute_batch("PRAGMA synchronous=FULL;")?;
+        }
+        let report = result?;
+        if self.bytes()? > self.config.store_cap_bytes {
+            self.gc()?;
+        }
+        Ok(report)
+    }
+
+    /// Writing a copy waits for the disk. Several at once share that wait. What
+    /// fails here is simply done again, one by one, by the ordinary pass.
+    fn write_ahead(&self, files: &[(String, fs::Metadata)]) {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let (root, blobs, limit) = (&self.repo.root, &self.blobs, self.config.size_limit_bytes);
+        std::thread::scope(|scope| {
+            for _ in 0..files.len().min(8) {
+                scope.spawn(|| {
+                    while let Some((path, meta)) =
+                        files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                    {
+                        let mut bytes = Vec::new();
+                        let read = File::open(root.join(path))
+                            .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes));
+                        if read.is_ok()
+                            && bytes.len() as u64 == meta.len()
+                            && !bytes.iter().take(8192).any(|byte| *byte == 0)
+                        {
+                            let hash = blake3::hash(&bytes).to_hex().to_string();
+                            let _ = blobs.put(&hash, &bytes);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    fn capture_files(
         &mut self,
         inputs: &[std::path::PathBuf],
         message: Option<&str>,
@@ -594,6 +645,19 @@ impl LoopStore {
         } else {
             HashSet::new()
         };
+        if !all && tracked.len() > 1 {
+            let mut changed = Vec::new();
+            for (path, meta) in tracked.iter().zip(&metadata) {
+                if let Ok(Some(meta)) = meta
+                    && meta.len() <= self.config.size_limit_bytes
+                    && !self.denied(path)
+                    && self.cache(path)?.map(|seen| (seen.0, seen.1)) != Some(stamp(meta)?)
+                {
+                    changed.push((path.clone(), meta.clone()));
+                }
+            }
+            self.write_ahead(&changed);
+        }
         for (path, meta) in tracked.into_iter().zip(metadata) {
             if matches!(meta, Ok(None)) && left_out.contains(&path) {
                 report.unchanged += 1;
@@ -649,9 +713,6 @@ impl LoopStore {
         // before references are committed; orphan cleanup can always run later.
         self.index
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-        if self.bytes()? > self.config.store_cap_bytes {
-            self.gc()?;
-        }
         if profile {
             eprintln!("capture profile: durable {:?}", started.elapsed());
         }
@@ -858,12 +919,16 @@ impl LoopStore {
                 let compact = !deleted.is_empty();
                 self.index.execute_batch("COMMIT")?;
                 crate::fault("after_gc_commit");
+                if compact {
+                    // On the disk before any file goes, even within a group.
+                    self.index
+                        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+                }
                 for hash in deleted {
                     self.blobs.delete(&hash)?;
                 }
                 if compact {
-                    self.index
-                        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
+                    self.index.execute_batch("VACUUM;")?;
                 }
                 Ok(id)
             }
