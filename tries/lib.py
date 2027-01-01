@@ -73,7 +73,11 @@ class Proj:
     def rows(self): return rows(self.store)
     def has(self, d, n=None):
         d = d.encode() if isinstance(d, str) else d
-        return any(r[3] == d and (n is None or r[1] == n) for r in self.rows())
+        for t in range(5):
+            try: return any(r[3] == d and (n is None or r[1] == n) for r in self.rows())
+            except (OSError, sqlite3.DatabaseError):
+                if t == 4: raise
+                time.sleep(.3)
     def log(self):
         try: return (self.store / 'log').read_text(errors='replace').strip()[-700:]
         except OSError as e: return f'<no log: {e}>'

@@ -23,7 +23,7 @@ def sudden_end(seconds=float(os.environ.get('KILLS', '240')), small=False):
         p = Proj('kill', files={f'f{i}.ts': f'base {i}\n' for i in range(6)}); p.p('init')
         p.g('add', '-A'); p.g('commit', '-qm', 'init')
         if small: (p.store / 'config.toml').write_text('store_cap_bytes = 400000\nretention_hours = 0\nretention_min_loops = 1\n')
-        saved, costs, serial = {}, {}, 0
+        saved, costs, serial, ever = {}, {}, 0, {f'base {i}\n'.encode() for i in range(6)}
         def note(k): notes[k] = notes.get(k, 0) + 1
         stop = time.time() + 40
         while time.time() < min(stop, end):
@@ -33,7 +33,7 @@ def sudden_end(seconds=float(os.environ.get('KILLS', '240')), small=False):
             for g in {f, f'f{rng.randrange(6)}.ts'}:
                 serial += 1
                 v = ('//> note\n' if rng.random() < .3 else '') + f'{g} {serial}\n' + 'x' * rng.choice([0, 10, 90000])
-                p.w(g, v, atomic=rng.random() < .5)
+                p.w(g, v, atomic=rng.random() < .5); ever.add(v.encode()); ever.add(v.encode().replace(b'//> note\n', b''))
             if rng.random() < .7:
                 c, o = p.p('loop')
                 if c == 0 and not o: saved.update({(g, p.r(g)): 1 for g in [f'f{i}.ts' for i in range(6)]})
@@ -53,7 +53,7 @@ def sudden_end(seconds=float(os.environ.get('KILLS', '240')), small=False):
             lock = p.root / '.git/index.lock'
             if lock.exists():
                 time.sleep(.5)
-                if lock.exists(): note(f'index.lock left by {kind} whole={whole}'); show(kind, whole, 'next commit says', p.p('commit', '-m', 'y')[1][:200]) if notes[f'index.lock left by {kind} whole={whole}'] == 1 else 0; lock.unlink()
+                if lock.exists(): note(f'index.lock left by {kind} whole={whole}'); show(kind, whole, 'next commit says', p.p('commit', '-m', 'y')[1][:200]) if notes[f'index.lock left by {kind} whole={whole}'] == 1 else 0; lock.unlink(missing_ok=True)
             try: rs = p.rows()
             except Exception as e: show('STORE BROKEN after', cmd, e); break
             bad = [r[:4] for r in rs if isinstance(r[3], str)]
@@ -63,7 +63,7 @@ def sudden_end(seconds=float(os.environ.get('KILLS', '240')), small=False):
             for g, old in before.items():
                 now = p.r(g)
                 if now == old: continue
-                if now is not None and now not in known: show('BROKEN FILE', g, kind, now[:60])
+                if now is not None and now not in ever: show('BROKEN FILE', g, kind, now[:60])
                 if old is not None and old not in have: show('LOST what the file held', g, kind, cmd, old[:60])
             if not small:
                 lost = [k for k in saved if k[1] is not None and k[1] not in known and not any(k[1] == x for x in have)]
@@ -75,7 +75,7 @@ def sudden_end(seconds=float(os.environ.get('KILLS', '240')), small=False):
             left = [x for x in os.listdir(p.root) if x.startswith('.pending')]
             if left: show('LEFTOVER in project', left, kind, p.log()[-200:]); [os.unlink(p.root / x) for x in left]
             junk = [x for x in os.listdir(p.root / '.git') if x.startswith('paradox-index')]
-            if junk: note(f'junk in .git after {kind}'); [os.unlink(p.root / '.git' / x) for x in junk]
+            if junk: note(f'junk in .git after {kind}'); [(p.root / '.git' / x).unlink(missing_ok=True) for x in junk]
         c, o = p.g('fsck', '--strict')
         if c: show('GIT BROKEN', o)
         shutil.rmtree(p.root, ignore_errors=True)
@@ -119,7 +119,7 @@ def full_disk():
             p = Proj('full', base=m); body = lambda t: f'{t}\n' + ''.join(rng.choice('abcdefghijklmnop') for _ in range(30000)) + '\n'
             keep = body('kept'); p.w('a.ts', keep); p.p('loop')
             a, b = body('A'), body('B'); p.w('a.ts', a); p.w('sub/b.ts', b)
-            with open(m / 'fill', 'wb') as f:
+            with open(m / 'fill', 'wb', buffering=0) as f:
                 for size in (1 << 20, 4096, 512):
                     try:
                         while True: f.write(b'\1' * size); f.flush()
@@ -142,7 +142,7 @@ def full_disk():
             shutil.rmtree(p.root)
         # a watcher during a full disk that lasts
         p = Proj('fullw', base=m); show(p.p('watch', '--background'))
-        f = open(m / 'fill', 'wb')
+        f = open(m / 'fill', 'wb', buffering=0)
         try:
             while True: f.write(b'\1' * 4096); f.flush()
         except OSError: pass
@@ -160,17 +160,19 @@ def power_loss():
     """The program is halted, and the disk image is read as it is then: what was never written out is gone."""
     if not LIN: return
     show(sh('sudo apt-get -qq install -y xfsprogs btrfs-progs exfatprogs dosfstools >/dev/null 2>&1; ls /sbin/mkfs*')[1])
-    for fs, mk, opt in (('ext4', 'mkfs.ext4 -q -F', 'commit=300'), ('ext4wb', 'mkfs.ext4 -q -F', 'commit=300,data=writeback'), ('xfs', 'mkfs.xfs -q -f', ''), ('btrfs', 'mkfs.btrfs -q -f', 'commit=300'), ('vfat', 'mkfs.vfat', 'uid=1001')):
+    for fs, mk, opt in (('ext4', 'mkfs.ext4 -q -F', 'commit=300'), ('ext4wb', 'mkfs.ext4 -q -F', 'commit=300,data=writeback'), ('xfs', 'mkfs.xfs -q -f', ''), ('btrfs', 'mkfs.btrfs -q -f', 'commit=300'), ('vfat', 'mkfs.vfat', 'uid=1001'), ('vfat-dirs-made-before', 'mkfs.vfat', 'uid=1001')):
         m, img, snap, m2 = T / f'pl{fs}', T / f'pl{fs}.img', T / f'snap{fs}.img', T / f'snap{fs}'
         m.mkdir(exist_ok=True); m2.mkdir(exist_ok=True)
         opt = ('loop,' + opt).rstrip(',').replace('1001', str(os.getuid()))
         show(fs, sh(f'truncate -s 340M {img} && {mk} {img} >/dev/null && sudo mount -o {opt} {img} {m} && (sudo chown $(id -u) {m} || true)'))
-        p = Proj('power', base=m, files={f'f{i}.ts': f'base {i}\n' for i in range(5)}); os.sync()
+        p = Proj('power', base=m, files={f'f{i}.ts': f'base {i}\n' for i in range(5)})
+        if 'before' in fs: [(p.store / 'blobs' / f'{i:02x}').mkdir(exist_ok=True) for i in range(256)]
+        os.sync(); flat = 'vfat' in fs
         acked, problems, n = [], 0, 0
         for r in range(22):
             n += 1
             f = f'f{rng.randrange(5)}.ts'; v = f'round {r} ' + 'y' * rng.choice([5, 9000, 60000]) + '\n'
-            p.w(f, v); c, o = p.p('loop', f) if r % 2 else p.p('loop')
+            time.sleep(2.1 if flat else 0); p.w(f, v); c, o = p.p('loop', f) if r % 2 else p.p('loop')
             if p.has(v): acked.append(v.encode())
             else: show('not saved?', c, o)
             old = {g: p.r(g) for g in [f'f{i}.ts' for i in range(5)]}
@@ -185,15 +187,15 @@ def power_loss():
                 except ProcessLookupError: pass
             shutil.copyfile(img, snap)
             if q: q.send_signal(signal.SIGCONT); q.wait()
-            c, o = sh(f'sudo mount -o loop,{"nouuid" if fs == "xfs" else "rw"}{",uid=%d" % os.getuid() if fs == "vfat" else ""} {snap} {m2}')
+            c, o = sh(f'sudo mount -o loop,{"nouuid" if fs == "xfs" else "rw"}{",uid=%d" % os.getuid() if flat else ""} {snap} {m2}')
             if c: show('mount', o); continue
             try:
                 root = m2 / p.root.name
                 try: have = {x[3] for x in rows(root / '.git/paradox')}; bad = [x[:4] for x in rows(root / '.git/paradox') if isinstance(x[3], str)]
                 except Exception as e: show('POWER LOSS: store unreadable', fs, mode, repr(e)[:200]); problems += 1; have = None
                 if have is not None:
-                    gone = [a[:20] for a in acked if a not in have]
-                    if gone or bad: show('POWER LOSS: lost', fs, 'mode', mode, gone[:4], bad[:3]); problems += 1
+                    gone = [a[:8] for a in acked if a not in have]
+                    if gone or bad: show('POWER LOSS: lost', fs, 'mode', mode, len(gone), 'of', len(acked), len(bad), [x[3] for x in bad[:2]]) if problems < 4 else 0; problems += 1
                 if mode == 1:
                     now = (root / f).read_bytes() if (root / f).exists() else None
                     if have is not None and now not in have and now != f'base {f[1]}\n'.encode(): show('POWER LOSS: file', fs, now and now[:30], len(now or b'')); problems += 1
@@ -231,19 +233,21 @@ def storage(base, label):
     show('watch', p.p('watch', '--background'))
     for i in range(3): p.w('sub/b.ts', f'watched {i}\n'); time.sleep(1.1 if i else 3); show('watched', i, p.has(f'watched {i}\n'))
     p.w('sub/b.ts', '//> note\nx\n'); show('commit', p.p('commit', '-m', 'c'), p.g('show', 'HEAD:sub/b.ts'), p.g('status', '--short'))
+    for n in ('a.ts', 'sub/b.ts'): p.w(n, 'batch\n')
+    p.p('loop'); show('rewind --at', p.p('rewind', '--at', time.strftime('%H:%M', time.localtime(time.time() - 60)), '--yes'), p.r('a.ts'), p.r('sub/b.ts'))
     show('log', p.log()[-400:], 'left', os.listdir(p.root)); return p
 
 @test
 def storages():
     if LIN:
-        sh('sudo apt-get -qq install -y exfatprogs dosfstools nfs-kernel-server >/dev/null 2>&1')
+        sh('sudo apt-get -qq install -y exfatprogs dosfstools nfs-kernel-server linux-modules-extra-$(uname -r) >/dev/null 2>&1; sudo modprobe exfat')
         for fs, mk, o in (('vfat', 'mkfs.vfat', f'uid={os.getuid()}'), ('exfat', 'mkfs.exfat', f'uid={os.getuid()}'), ('ext4fold', 'mkfs.ext4 -q -O casefold', '')):
             m = T / fs; m.mkdir(exist_ok=True)
             show(sh(f'truncate -s 300M {m}.img && {mk} {m}.img >/dev/null && sudo mount -o {("loop,"+o).rstrip(",")} {m}.img {m}; sudo chown $(id -u) {m}; stat -f -c %T {m}'))
             if not os.path.ismount(m): continue
             p = storage(m, fs)
             # pulled out while the watcher runs
-            show(sh(f'sudo umount -l {m}; sudo losetup -D')); time.sleep(3)
+            show('ordinary unmount while the watcher runs', sh(f'sudo umount {m}')); show(sh(f'sudo umount -l {m}; sudo losetup -D')); time.sleep(3)
             show('pulled out; watchers alive:', sh('pgrep -fa session-child'))
             sh('pkill -f session-child')
         d = T / 'nfsdir'; m = T / 'nfs'; d.mkdir(exist_ok=True); m.mkdir(exist_ok=True)
@@ -254,12 +258,13 @@ def storages():
             m = T / fs.replace(' ', '').replace('+', ''); m.mkdir(exist_ok=True)
             show(sh(f'hdiutil create -size 300m -fs "{fs}" -volname TRY {m}.dmg; hdiutil attach -mountpoint {m} {m}.dmg')[1][-200:])
             if not os.path.ismount(m): continue
-            p = storage(m, fs); show(sh(f'hdiutil detach -force {m}')); time.sleep(3)
+            p = storage(m, fs); show('ordinary eject while the watcher runs', sh(f'hdiutil detach {m}')); show(sh(f'hdiutil detach -force {m}')); time.sleep(3)
             show('pulled out; watchers alive:', sh('pgrep -fl session-child')); sh('pkill -f session-child')
         d = pathlib.Path('/private/var/tmp/nfsdir'); m = T / 'nfs'; d.mkdir(exist_ok=True); m.mkdir(exist_ok=True)
         show(sh(f'echo "{d} -alldirs -mapall=$(id -u):$(id -g) localhost" | sudo tee /etc/exports; sudo nfsd enable; sudo nfsd restart; sleep 3; sudo mount -t nfs -o resvport localhost:{d} {m}; mount | grep nfs')[1][-500:])
         if os.path.ismount(m): p = storage(m, 'nfs'); p.p('watch', '--stop')
     if WIN:
+        run(['git', 'config', '--global', 'safe.directory', '*'], T)
         for n, (fs, letter) in enumerate((('fat32', 'R'), ('exfat', 'S'))):
             v = T / f'{fs}.vhd'; s = T / 'dp.txt'
             s.write_text(f'create vdisk file="{v}" maximum=400 type=expandable\nselect vdisk file="{v}"\nattach vdisk\ncreate partition primary\nformat fs={fs} quick\nassign letter={letter}\n')
