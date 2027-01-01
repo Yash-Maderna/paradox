@@ -1,0 +1,106 @@
+name: Build the downloads
+# Started by hand or by another workflow it only builds and tests the files.
+# A version tag also prepares a draft release, which a person then publishes.
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The older Ubuntu keeps the program usable on older systems.
+          - { name: linux-x64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { name: linux-arm64, os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { name: macos-arm64, os: macos-15, target: aarch64-apple-darwin }
+          - { name: macos-x64, os: macos-15, target: x86_64-apple-darwin }
+          - { name: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    defaults: { run: { shell: bash } }
+    env: { MACOSX_DEPLOYMENT_TARGET: '11.0' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/frontend
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: '${{ matrix.target }}' }
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked -p paradox-cli --target ${{ matrix.target }}
+      - name: Pack the program with its licences
+        run: |
+          mkdir -p paradox out
+          python3 scripts/third_party.py ${{ matrix.target }} paradox/THIRD_PARTY.txt
+          cp LICENSE paradox/
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/${{ matrix.target }}/release/paradox.exe paradox/
+            7z a -bso0 out/paradox-${{ matrix.name }}.zip paradox
+          else
+            cp target/${{ matrix.target }}/release/paradox paradox/
+            tar -czf out/paradox-${{ matrix.name }}.tar.gz paradox
+          fi
+      - uses: actions/upload-artifact@v4
+        with: { name: 'download-${{ matrix.name }}', path: out/, if-no-files-found: error, retention-days: 14 }
+  collect:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: download-*, path: files, merge-multiple: true }
+      - run: |
+          cp scripts/install.sh scripts/install.ps1 files/
+          cd files && sha256sum paradox-* > SHA256SUMS && cat SHA256SUMS && ls -l
+      - uses: actions/upload-artifact@v4
+        with: { name: all-downloads, path: files/, if-no-files-found: error, retention-days: 14 }
+  install:
+    needs: collect
+    strategy:
+      fail-fast: false
+      matrix: { os: [ubuntu-22.04, ubuntu-24.04-arm, macos-15, windows-latest] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env: { PARADOX_DOWNLOAD: 'http://127.0.0.1:8123' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: all-downloads, path: files }
+      - name: Install and use it like a new user
+        if: runner.os != 'Windows'
+        run: |
+          python3 -m http.server 8123 --bind 127.0.0.1 --directory files >/dev/null 2>&1 &
+          sleep 2
+          sh files/install.sh
+          python3 scripts/release_check.py "$HOME/.local/bin/paradox"
+          echo changed >> "files/$(cd files && ls paradox-* | grep "$([ "$RUNNER_OS" = macOS ] && echo macos || echo linux)-$([ "$RUNNER_ARCH" = ARM64 ] && echo arm64 || echo x64)")"
+          if PARADOX_INSTALL_DIR="$PWD/never" sh files/install.sh; then echo 'a changed download was accepted'; exit 1; fi
+          test ! -e never/paradox
+      - name: Install and use it like a new user
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $server = Start-Process python -ArgumentList '-m','http.server','8123','--bind','127.0.0.1','--directory','files' -PassThru -WindowStyle Hidden
+          Start-Sleep 3
+          & .\files\install.ps1
+          python scripts/release_check.py "$env:LOCALAPPDATA\Programs\Paradox\paradox.exe"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Add-Content files\paradox-windows-x64.zip 'changed'
+          $env:PARADOX_INSTALL_DIR = "$PWD\never"
+          $refused = $false
+          try { & .\files\install.ps1 } catch { $refused = $true; Write-Host $_ }
+          if (-not $refused -or (Test-Path never\paradox.exe)) { throw 'a changed download was accepted' }
+          Stop-Process $server
+  draft:
+    needs: install
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: all-downloads, path: files }
+      - run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --draft --title "Paradox $GITHUB_REF_NAME" --generate-notes
+        env: { GH_TOKEN: '${{ github.token }}' }
