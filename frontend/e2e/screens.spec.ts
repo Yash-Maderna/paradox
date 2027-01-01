@@ -67,6 +67,7 @@ test('pictures of the current pages', async ({ browser }) => {
     await shot('1-not-protected')
     await page.getByRole('button', { name: 'Fix it', exact: true }).click()
     await page.getByText('You’re protected').waitFor({ timeout: 20_000 })
+    await page.locator('.version-file').filter({ hasText: 'cart.ts' }).click()
     await page.getByRole('group', { name: 'Timeline' }).getByRole('button', { name: /total is right/ }).click()
     await page.locator('.monaco-diff-editor').waitFor()
     await shot('2-go-back')
