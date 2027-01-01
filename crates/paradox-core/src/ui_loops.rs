@@ -3,7 +3,7 @@
 use crate::{
     history::Version,
     repo::Repo,
-    store::{LoopStore, now, stamp},
+    store::{LoopStore, stamp},
     ui_git::ActionError,
 };
 use anyhow::{Context, Result, ensure};
@@ -16,7 +16,7 @@ use std::{io::Read, time::Duration};
 const FILE_LIMIT: usize = 500;
 const VERSION_LIMIT: usize = 200;
 /// A save hook or the watcher needs a moment before a change counts as missed.
-const GRACE_MS: i64 = 15_000;
+const GRACE_MS: u128 = 15_000;
 
 fn open(repo: Repo) -> Result<LoopStore> {
     LoopStore::try_open(repo.refreshed_head()?, Duration::from_millis(1500))?.ok_or_else(|| {
@@ -64,9 +64,11 @@ fn missed(store: &LoopStore) -> Result<usize> {
             continue;
         };
         let state = stamp(&meta)?;
-        if meta.len() > store.config.size_limit_bytes
-            || now()?.saturating_sub(state.0 / 1_000_000) < GRACE_MS
-        {
+        let settled = meta
+            .modified()?
+            .elapsed()
+            .is_ok_and(|age| age.as_millis() >= GRACE_MS);
+        if meta.len() > store.config.size_limit_bytes || !settled {
             continue;
         }
         let known: Option<(i64, i64, String)> = store
