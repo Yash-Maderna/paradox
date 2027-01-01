@@ -101,10 +101,19 @@ fn detach() -> Result<()> {
 
 /// Never let a partial watch look like a complete one.
 fn uncovered(state: &paradox_core::watch::Status) -> String {
+    let skipped = if state.skipped == 0 {
+        String::new()
+    } else {
+        format!(
+            "\nNot watched: {} tracked files in folders like build or node_modules, or named by .gitignore; `paradox loop` saves them",
+            state.skipped
+        )
+    };
     if state.uncovered == 0 {
-        return String::new();
+        return skipped;
     }
-    format!(
+    skipped
+        + &format!(
         "\nWARNING: {} folders are NOT watched, because the system allows no more watches; see watch-output.log",
         state.uncovered
     )

@@ -393,16 +393,24 @@ stop it with Ctrl+C or `paradox watch --stop`, and inspect it with `--status`.
 It is never automatic and never installed as a service. Idle sessions stop after
 30 minutes by default; set `watch_idle_minutes = 0` in `<git-common-dir>/paradox/config.toml` to
 disable idle exit. Only folders with tracked files are watched, never
-`node_modules`, `target`, `dist`, `build`, `out` or `.next`, with
+`node_modules`, `target`, `dist`, `build`, `out` or `.next`, and no files that
+`.gitignore` names; `--status` says how many tracked files that leaves out, and
+`paradox loop` still saves them. There is a
 300 ms per-file debounce and bulk-operation protection. Linux users get an exact
 coverage warning if the inotify watch limit is too low; `--status` repeats it. Raise
 `fs.inotify.max_user_watches` with `sysctl` as the warning describes.
 A file that changes all the time is still saved every few seconds, and stopping
 first saves what is waiting. The session ends when its project folder is moved.
-One watcher runs per repository; it does not watch the other worktrees.
+What was changed before the start is saved first.
+One watcher runs per repository; it does not watch the other worktrees, and files
+of a submodule are saved only by running Paradox inside that submodule.
+Stop it before you eject a drive: on Linux and macOS a running watcher holds it.
 A file that another program holds for a moment is tried again for about a minute.
 Windows and macOS can miss changes when many come at once, so the other files in a
 changed folder are checked there as well.
+
+A USB stick formatted as FAT or exFAT has no protection against a power cut: what
+was saved just before can be lost or damaged there, the versions as well.
 
 Background notices go to `<git-common-dir>/paradox/watch-output.log`; capture errors go to
 `<git-common-dir>/paradox/log`. See the [M4.5 verification report](milestones/M4.5.md).

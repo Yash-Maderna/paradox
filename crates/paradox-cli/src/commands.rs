@@ -255,7 +255,7 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
         "loops" => {
             let options = parse::<FileArgs>(&args[index..])?;
             let mut store = open(args, index)?;
-            let path = store.repo.relative(&options.file)?;
+            let path = store.repo.git_name(store.repo.relative(&options.file)?)?;
             fallback(&mut store);
             // A folder can stand where a file was. Its versions still count.
             if store.loops(&path)?.is_empty() {
@@ -266,7 +266,7 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
         "compare" => {
             let options = parse::<CompareArgs>(&args[index..])?;
             let mut store = open(args, index)?;
-            let path = store.repo.relative(&options.file)?;
+            let path = store.repo.git_name(store.repo.relative(&options.file)?)?;
             store.refresh_git_changes()?;
             // Explicit versions are read before the fallback scan can evict
             // older unpinned content. No working-file write is involved.

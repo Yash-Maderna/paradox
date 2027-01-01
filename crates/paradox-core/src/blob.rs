@@ -52,9 +52,23 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     atomic_write_file(path, bytes).map(|_| ())
 }
 
+/// Windows takes names above 260 characters only in their long form.
+fn long(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if path.as_os_str().len() > 160
+        && let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(parent) = fs::canonicalize(parent)
+    {
+        return parent.join(name);
+    }
+    path.to_path_buf()
+}
+
 fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<File> {
     let parent = path.parent().context("missing parent directory")?;
     directory(parent)?;
+    let path = &long(path);
+    let parent = path.parent().context("missing parent directory")?;
     reject_link(path)?;
     let mut temp = tempfile::Builder::new()
         .prefix(".pending-")
@@ -124,6 +138,34 @@ fn plain_bytes(path: &Path) -> Option<Vec<u8>> {
         .flatten()
 }
 
+/// Write a file that must not exist yet, where it cannot be moved into place.
+fn create_new(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<()> {
+    let mut file = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            anyhow::bail!(CHANGED)
+        }
+        Err(error) => return Err(error.into()),
+    };
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
 const CHANGED: &str = "file changed after its safety loop; rewind stopped";
 
 /// Put a file of the project back, unless somebody saved it in the meantime.
@@ -137,6 +179,8 @@ pub(crate) fn replace_expected(
 ) -> Result<()> {
     let parent = path.parent().context("missing parent directory")?;
     directory(parent)?;
+    let path = &long(path);
+    let parent = path.parent().context("missing parent directory")?;
     reject_link(path)?;
     let mut temp = tempfile::Builder::new()
         .prefix(temp_name)
@@ -158,13 +202,14 @@ pub(crate) fn replace_expected(
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
     let Some(expected) = expected else {
-        temp.persist_noclobber(path).map_err(|error| {
-            if error.error.kind() == std::io::ErrorKind::AlreadyExists {
-                anyhow::anyhow!(CHANGED)
-            } else {
-                error.error.into()
-            }
-        })?;
+        if let Err(error) = temp.persist_noclobber(path) {
+            ensure!(
+                error.error.kind() != std::io::ErrorKind::AlreadyExists,
+                CHANGED
+            );
+            // Some USB sticks and network folders cannot do that in one step.
+            create_new(path, bytes, mode)?;
+        }
         #[cfg(unix)]
         File::open(parent)?.sync_all()?;
         return Ok(());
@@ -175,7 +220,10 @@ pub(crate) fn replace_expected(
         temp.persist(path).map_err(|error| error.error)?;
     } else {
         let mut out = plain_bytes(temp.path());
-        if out.as_deref() != Some(expected) {
+        // On some disks macOS replaces the file instead of exchanging the two.
+        let replaced = fs::symlink_metadata(temp.path())
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        if !replaced && out.as_deref() != Some(expected) {
             // Somebody saved just now. Give their newest version its place back.
             let mut placed = Some(bytes.to_vec());
             loop {

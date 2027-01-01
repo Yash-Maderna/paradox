@@ -910,6 +910,31 @@ pub fn strip_committed(repo: &Repo) -> Result<usize> {
     Ok(strip_index(repo, true)?.len())
 }
 
+/// Copies of the index that a killed commit left behind.
+fn clear_leftovers(folder: &Path) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry.metadata().is_ok_and(|meta| {
+            meta.is_file()
+                && meta
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.elapsed().ok())
+                    .is_some_and(|age| age.as_secs() > 3600)
+        });
+        if old
+            && entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("paradox-index-")
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn strip_index(repo: &Repo, committed_only: bool) -> Result<Vec<String>> {
     let path = index_path(repo)?;
     crate::blob::reject_link(&path)?;
@@ -921,6 +946,7 @@ fn strip_index(repo: &Repo, committed_only: bool) -> Result<Vec<String>> {
         .context("Git index is locked; retry after the other Git operation finishes")?;
     let result = (|| -> Result<Vec<String>> {
         let parent = path.parent().context("missing index parent")?;
+        clear_leftovers(parent);
         let mut temporary = tempfile::Builder::new()
             .prefix("paradox-index-")
             .tempfile_in(parent)?;
@@ -928,10 +954,14 @@ fn strip_index(repo: &Repo, committed_only: bool) -> Result<Vec<String>> {
             std::io::copy(&mut fs::File::open(&path)?, &mut temporary)?;
         }
         temporary.as_file().sync_all()?;
-        if temporary.as_file().metadata()?.len() == 0 {
+        let empty = temporary.as_file().metadata()?.len() == 0;
+        // Git replaces this file, which some Windows drives refuse while it is
+        // open here.
+        let temporary = temporary.into_temp_path();
+        if empty {
             let status = repo
                 .command(&["read-tree", "--empty"])
-                .env("GIT_INDEX_FILE", temporary.path())
+                .env("GIT_INDEX_FILE", &*temporary)
                 .status()?;
             ensure!(status.success(), "could not initialize temporary Git index");
         }
@@ -946,7 +976,7 @@ fn strip_index(repo: &Repo, committed_only: bool) -> Result<Vec<String>> {
                 "--no-ext-diff",
                 "--no-textconv",
             ])
-            .env("GIT_INDEX_FILE", temporary.path())
+            .env("GIT_INDEX_FILE", &*temporary)
             .env("GIT_OPTIONAL_LOCKS", "0")
             .output()?;
         ensure!(output.status.success(), "could not read staged changes");
@@ -991,7 +1021,7 @@ fn strip_index(repo: &Repo, committed_only: bool) -> Result<Vec<String>> {
         }
         let mut update = repo
             .command(&["update-index", "-z", "--index-info"])
-            .env("GIT_INDEX_FILE", temporary.path())
+            .env("GIT_INDEX_FILE", &*temporary)
             .stdin(Stdio::piped())
             .spawn()?;
         let write = update
@@ -1011,7 +1041,7 @@ fn strip_index(repo: &Repo, committed_only: bool) -> Result<Vec<String>> {
         let updated = OpenOptions::new()
             .read(true)
             .write(true)
-            .open(temporary.path())?;
+            .open(&*temporary)?;
         if let Ok(meta) = fs::metadata(&path) {
             updated.set_permissions(meta.permissions())?;
         }
@@ -1023,10 +1053,7 @@ fn strip_index(repo: &Repo, committed_only: bool) -> Result<Vec<String>> {
             !crate::git::ctrl_c_pressed(),
             "stopped before the commit"
         );
-        temporary
-            .into_temp_path()
-            .persist(&path)
-            .map_err(|e| e.error)?;
+        temporary.persist(&path).map_err(|e| e.error)?;
         #[cfg(unix)]
         fs::File::open(parent)?.sync_all()?;
         Ok(names)

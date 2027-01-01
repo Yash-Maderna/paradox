@@ -21,6 +21,8 @@ pub struct LoopStore {
     checked_dirs: HashSet<std::path::PathBuf>,
     /// Copies written by the capture that runs now, with their charged size.
     fresh: HashMap<String, u64>,
+    /// The files being saved were named, by a person or a program.
+    named: bool,
     pub(crate) _lock: File,
 }
 impl Drop for LoopStore {
@@ -37,6 +39,8 @@ pub struct CaptureReport {
     pub hashed: usize,
     /// Files that could not be read just now, so trying again can help.
     pub missed: Vec<String>,
+    /// What went wrong with each of them.
+    pub reasons: Vec<(String, String)>,
 }
 
 pub struct WatchCapture {
@@ -93,6 +97,20 @@ pub(crate) fn stamp(meta: &fs::Metadata) -> Result<(i64, u64)> {
     Ok((time, meta.len()))
 }
 
+/// Changed within the last seconds, on a disk with coarse times.
+fn roughly_now(meta: &fs::Metadata) -> bool {
+    let Ok(time) = meta.modified() else {
+        return false;
+    };
+    let coarse = time
+        .duration_since(UNIX_EPOCH)
+        .is_ok_and(|time| time.subsec_nanos() % 10_000_000 == 0);
+    coarse
+        && time
+            .elapsed()
+            .map_or(true, |age| age < Duration::from_secs(3))
+}
+
 pub(crate) fn file_mode(meta: &fs::Metadata) -> Option<u32> {
     #[cfg(unix)]
     {
@@ -121,6 +139,25 @@ fn sql_size(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<u64> {
             Box::new(error),
         )
     })
+}
+
+/// The list of copies is gone but their contents are not. A new list does not
+/// know them and the next clean-up would delete them, so move them aside.
+fn keep_orphans(store: &Path) -> Result<()> {
+    let blobs = store.join("blobs");
+    reject_link(&blobs)?;
+    if !blobs.is_dir() || fs::read_dir(&blobs)?.next().is_none() {
+        return Ok(());
+    }
+    let aside = store.join(format!("blobs-kept-{}", now()?));
+    fs::rename(&blobs, &aside)?;
+    let message = format!(
+        "the list of saved versions was missing, so a new one was started; the old contents are kept in {}",
+        aside.display()
+    );
+    log_at(store, &message);
+    eprintln!("paradox: {message}");
+    Ok(())
 }
 
 impl LoopStore {
@@ -175,6 +212,9 @@ impl LoopStore {
         }
         let index_path = repo.store.join("index.sqlite3");
         let existing = fs::metadata(&index_path).is_ok_and(|m| m.len() > 0);
+        if !existing {
+            keep_orphans(&repo.store)?;
+        }
         let index = Connection::open(index_path)?;
         index.busy_timeout(Duration::from_secs(5))?;
         let application: i64 = index.query_row("PRAGMA application_id", [], |r| r.get(0))?;
@@ -263,6 +303,7 @@ impl LoopStore {
             pending_stats: Vec::new(),
             checked_dirs: HashSet::new(),
             fresh: HashMap::new(),
+            named: false,
             _lock: lock,
         };
         if let Err(error) = crate::moved::adopt(&store) {
@@ -316,6 +357,15 @@ impl LoopStore {
     }
 
     pub(crate) fn cache_write(&self, path: &str, state: (i64, u64), hash: &str) -> Result<()> {
+        // USB sticks and older Mac disks note times so roughly that the next
+        // save can look the same. Then remember a time that never fits, and the
+        // file is read again.
+        let mut state = state;
+        if let Ok(meta) = fs::symlink_metadata(self.repo.root.join(path))
+            && roughly_now(&meta)
+        {
+            state.0 ^= i64::MIN;
+        }
         self.index.execute("INSERT INTO stat_cache VALUES(?1,?2,?3,?4,?5) ON CONFLICT(worktree,path) DO UPDATE SET mtime_ns=excluded.mtime_ns,size=excluded.size,last_hash=excluded.last_hash",
             params![self.repo.worktree,path,state.0,i64::try_from(state.1)?,hash])?;
         Ok(())
@@ -324,7 +374,17 @@ impl LoopStore {
     /// Explicit files are checked against Git using literal pathspecs; no tree scan.
     /// An empty selection scans only Git's tracked set, never new directories.
     pub fn capture(&mut self, inputs: &[std::path::PathBuf]) -> Result<CaptureReport> {
-        self.capture_inner(inputs, None)
+        self.named = !inputs.is_empty();
+        let result = self.capture_inner(inputs, None);
+        self.named = false;
+        result
+    }
+
+    /// What Git calls changed, and files it was told not to look at.
+    fn dirty(&self) -> Result<HashSet<String>> {
+        let mut dirty = self.repo.dirty()?;
+        dirty.extend(self.repo.hidden()?);
+        Ok(dirty)
     }
 
     /// Say which of the files named by a person have no copy, and why. A silent
@@ -334,7 +394,19 @@ impl LoopStore {
         inputs: &[std::path::PathBuf],
         report: &CaptureReport,
     ) -> Result<Vec<String>> {
-        let mut notes = Vec::new();
+        const SHOWN: usize = 5;
+        let mut notes: Vec<_> = report
+            .reasons
+            .iter()
+            .take(SHOWN)
+            .map(|(path, reason)| format!("{path} was not saved: {reason}"))
+            .collect();
+        if report.reasons.len() > SHOWN {
+            notes.push(format!(
+                "{} more files were not saved",
+                report.reasons.len() - SHOWN
+            ));
+        }
         // One folder stands for many files, so the numbers say nothing then.
         let folders = inputs.iter().any(|input| {
             let path = self.repo.root.join(&self.repo.prefix).join(input);
@@ -349,8 +421,24 @@ impl LoopStore {
             .collect::<Result<Vec<_>>>()?;
         let tracked = self.repo.tracked(&paths)?;
         for path in paths {
+            if report.reasons.iter().any(|(failed, _)| *failed == path) {
+                continue;
+            }
+            let path = if tracked.contains(&path) {
+                path
+            } else {
+                self.repo.git_name(path)?
+            };
             let full = self.repo.root.join(&path);
             let meta = fs::symlink_metadata(&full).ok();
+            let inner = Path::new(&path)
+                .ancestors()
+                .skip(1)
+                .find(|folder| {
+                    !folder.as_os_str().is_empty()
+                        && self.repo.root.join(folder).join(".git").exists()
+                })
+                .map(Path::to_path_buf);
             if meta.as_ref().is_some_and(fs::Metadata::is_dir) {
                 continue;
             }
@@ -359,6 +447,10 @@ impl LoopStore {
             } else if !tracked.contains(&path) {
                 match meta {
                     None => "there is no such file".to_owned(),
+                    Some(_) if inner.is_some() => format!(
+                        "it belongs to the project inside {}; run Paradox in there",
+                        inner.unwrap_or_default().display()
+                    ),
                     Some(_) => format!("Git does not track it yet; run `paradox track {path}`"),
                 }
             } else if let Some(meta) = meta {
@@ -448,7 +540,7 @@ impl LoopStore {
             }
         }
         if !unknown.is_empty() {
-            let dirty = self.repo.dirty()?;
+            let dirty = self.dirty()?;
             self.index.execute_batch("BEGIN IMMEDIATE")?;
             for (path, state) in unknown {
                 if dirty.contains(&path) {
@@ -610,7 +702,11 @@ impl LoopStore {
         // dirty set to distinguish its HEAD baseline. Warm scans avoid a second
         // full filesystem walk by Git.
         let mut dirty = if all {
-            self.refresh_git_changes()?
+            let mut dirty = self.refresh_git_changes()?;
+            if let Some(dirty) = &mut dirty {
+                dirty.extend(self.repo.hidden()?);
+            }
+            dirty
         } else {
             None
         };
@@ -692,6 +788,7 @@ impl LoopStore {
                 Err(error) => {
                     self.log(&format!("capture {path}: {error:#}"));
                     report.skipped += 1;
+                    report.reasons.push((path.clone(), format!("{error:#}")));
                     report.missed.push(path);
                 }
             }
@@ -791,12 +888,17 @@ impl LoopStore {
             return Ok((false, false, true));
         }
         let state = stamp(&meta)?;
-        if cache.as_ref().is_some_and(|c| (c.0, c.1) == state) {
+        // A file named on purpose is not skipped because Git called it unchanged:
+        // Git can be told to hide changes.
+        if cache
+            .as_ref()
+            .is_some_and(|c| (c.0, c.1) == state && !(self.named && c.2.is_empty()))
+        {
             return Ok((false, false, false));
         }
         if all && cache.as_ref().is_none_or(|c| c.2.is_empty()) {
             if dirty.is_none() {
-                *dirty = Some(self.repo.dirty()?);
+                *dirty = Some(self.dirty()?);
             }
             if dirty.as_ref().is_some_and(|set| !set.contains(path)) {
                 self.pending_stats.push((path.into(), state));
@@ -1032,7 +1134,7 @@ impl LoopStore {
         let mut oldest = self
             .index
             .prepare(
-                "SELECT id,blob_hash FROM loops WHERE pinned=0 AND id NOT IN (SELECT MAX(id) FROM loops GROUP BY worktree,path) ORDER BY id",
+                "SELECT id,blob_hash FROM loops WHERE pinned=0 AND id NOT IN (SELECT MAX(id) FROM loops GROUP BY worktree,path) AND id NOT IN (SELECT MAX(id) FROM loops WHERE deleted=0 GROUP BY worktree,path) ORDER BY id",
             )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<(i64, String)>>>()?
