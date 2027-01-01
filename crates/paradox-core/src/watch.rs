@@ -910,11 +910,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 .is_empty()
                 .then(|| idle.map(|period| last_change + period))
                 .flatten();
-            let deadline = batch_due
-                .into_iter()
-                .chain(idle_due)
-                .chain(look_due)
-                .min();
+            let deadline = batch_due.into_iter().chain(idle_due).chain(look_due).min();
             let timeout = deadline.map(|time| time.saturating_duration_since(clock));
             match receive(&receiver, timeout)? {
                 Some(Message::Stop) => stopping = true,
