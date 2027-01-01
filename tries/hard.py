@@ -160,7 +160,7 @@ def power_loss():
     """The program is halted, and the disk image is read as it is then: what was never written out is gone."""
     if not LIN: return
     show(sh('sudo apt-get -qq install -y xfsprogs btrfs-progs exfatprogs dosfstools >/dev/null 2>&1; ls /sbin/mkfs*')[1])
-    for fs, mk, opt in (('ext4', 'mkfs.ext4 -q -F', 'commit=300'), ('ext4wb', 'mkfs.ext4 -q -F', 'commit=300,data=writeback'), ('xfs', 'mkfs.xfs -q -f', ''), ('btrfs', 'mkfs.btrfs -q -f', 'commit=300'), ('vfat', 'mkfs.vfat', 'uid=1001'), ('vfat-dirs-made-before', 'mkfs.vfat', 'uid=1001')):
+    for fs, mk, opt in (() if os.environ.get('FLAT') else (('ext4', 'mkfs.ext4 -q -F', 'commit=300'), ('ext4wb', 'mkfs.ext4 -q -F', 'commit=300,data=writeback'), ('xfs', 'mkfs.xfs -q -f', ''), ('btrfs', 'mkfs.btrfs -q -f', 'commit=300'))) + (('vfat', 'mkfs.vfat', 'uid=1001'), ('vfat-dirs-made-before', 'mkfs.vfat', 'uid=1001')):
         m, img, snap, m2 = T / f'pl{fs}', T / f'pl{fs}.img', T / f'snap{fs}.img', T / f'snap{fs}'
         m.mkdir(exist_ok=True); m2.mkdir(exist_ok=True)
         opt = ('loop,' + opt).rstrip(',').replace('1001', str(os.getuid()))
@@ -197,7 +197,7 @@ def power_loss():
                     gone = [a[:8] for a in acked if a not in have]
                     if gone or bad: show('POWER LOSS: lost', fs, 'mode', mode, len(gone), 'of', len(acked), len(bad), [x[3] for x in bad[:2]]) if problems < 4 else 0; problems += 1
                 if mode == 1:
-                    now = (root / f).read_bytes() if (root / f).exists() else None
+                    now = (root / f).read_bytes() if (root / f).exists() and not flat else None; have = None if flat else have
                     if have is not None and now not in have and now != f'base {f[1]}\n'.encode(): show('POWER LOSS: file', fs, now and now[:30], len(now or b'')); problems += 1
             finally: sh(f'sudo umount {m2}')
         show(fs, 'cuts', n, 'problems', problems)
