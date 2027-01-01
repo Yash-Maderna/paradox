@@ -332,10 +332,7 @@ fn stage_all_stops_for_new_password_files_but_a_named_one_works() {
     };
     ui_git::stage(f.repo(), named, false).unwrap();
     ui_git::stage(f.repo(), StageRequest::All, false).unwrap();
-    assert_eq!(
-        f.git(&["diff", "--cached", "--name-only"]),
-        ".env\na.ts\n"
-    );
+    assert_eq!(f.git(&["diff", "--cached", "--name-only"]), ".env\na.ts\n");
 }
 
 #[cfg(target_os = "linux")]

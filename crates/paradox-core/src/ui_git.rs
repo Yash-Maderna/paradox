@@ -706,9 +706,9 @@ fn selected_patch(
                 .any(|line| !line.starts_with(if body[at].starts_with('-') { '+' } else { '-' }));
             if no_newline(body.get(at + 1)) && at + 2 < body.len() && follows {
                 let line = body[at].clone();
-                if line.starts_with(' ') {
-                    body[at] = format!("-{}", &line[1..]);
-                    body.insert(at + 2, format!("+{}", &line[1..]));
+                if let Some(text) = line.strip_prefix(' ') {
+                    body[at] = format!("-{text}");
+                    body.insert(at + 2, format!("+{text}"));
                 } else {
                     body.remove(at + 1);
                 }

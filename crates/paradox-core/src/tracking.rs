@@ -85,10 +85,9 @@ impl LoopStore {
         let current: Vec<String> = self
             .index
             .prepare("SELECT substr(key,?1) FROM meta WHERE substr(key,1,?2)=?3")?
-            .query_map(
-                rusqlite::params![length + 1, length, prefix],
-                |row| row.get(0),
-            )?
+            .query_map(rusqlite::params![length + 1, length, prefix], |row| {
+                row.get(0)
+            })?
             .collect::<rusqlite::Result<_>>()?;
         if current.is_empty() {
             return Ok(());

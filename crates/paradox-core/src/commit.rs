@@ -233,7 +233,11 @@ pub fn execute_commit(
     }
     let existing_index = matches!(stage, StagePolicy::ExistingIndex);
     let may_be_empty = has_option(&args, None, &["--amend", "--allow-empty"]);
-    let preview = has_option(&args, None, &["--dry-run", "--short", "--porcelain", "--long"]);
+    let preview = has_option(
+        &args,
+        None,
+        &["--dry-run", "--short", "--porcelain", "--long"],
+    );
     // With -p and --interactive the person picks the changes themselves.
     let picking = has_option(&args, Some('p'), &["--patch", "--interactive"]);
     let mut selection = None;

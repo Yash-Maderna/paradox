@@ -775,10 +775,7 @@ fn undo_after_a_page_action_gives_the_working_file_back() {
         paths: vec!["a.ts".into(), "new.ts".into()],
     });
     let mut store = LoopStore::open(f.repo()).unwrap();
-    for (path, wanted) in [
-        ("a.ts", b"working\n".as_slice()),
-        ("new.ts", b"new file\n"),
-    ] {
+    for (path, wanted) in [("a.ts", b"working\n".as_slice()), ("new.ts", b"new file\n")] {
         store.rewind_file(path.as_ref(), "undo").unwrap();
         assert_eq!(fs::read(f.0.path().join(path)).unwrap(), wanted);
     }
@@ -797,7 +794,8 @@ fn taking_their_side_uses_the_line_endings_of_this_project() {
     f.commit("ours");
     assert!(!f.output(&["merge", "topic"]).status.success());
     let conflict = ui_actions::conflict(f.repo(), "a.ts").unwrap();
-    let request = json!({"path":"a.ts","token":conflict["token"],"choice":"theirs","mark_resolved":true});
+    let request =
+        json!({"path":"a.ts","token":conflict["token"],"choice":"theirs","mark_resolved":true});
     ui_actions::resolve_conflict(f.repo(), serde_json::from_value(request).unwrap()).unwrap();
     assert_eq!(fs::read(f.0.path().join("a.ts")).unwrap(), b"theirs\r\n");
 }
@@ -841,12 +839,10 @@ fn cancelling_lets_git_remove_its_lock() {
         std::thread::sleep(std::time::Duration::from_millis(400));
         stopper.cancel();
     });
-    let action: Action =
-        serde_json::from_value(json!({"action":"merge","target":"topic"})).unwrap_or_else(|_| {
-            Action::Reset {
-                target: "topic".into(),
-                mode: ResetMode::Hard,
-            }
+    let action: Action = serde_json::from_value(json!({"action":"merge","target":"topic"}))
+        .unwrap_or_else(|_| Action::Reset {
+            target: "topic".into(),
+            mode: ResetMode::Hard,
         });
     let plan = ui_actions::preview(f.repo(), action.clone()).unwrap();
     let _ = ui_actions::execute(f.repo(), action, Some(&plan), cancel, |_| {});

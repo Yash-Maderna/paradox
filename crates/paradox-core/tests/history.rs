@@ -791,10 +791,7 @@ fn going_back_to_the_last_commit_gives_the_line_endings_git_would_give() {
     store.rewind_file(Path::new("a.ts"), "HEAD").unwrap();
     assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"base a\r\n");
     store.rewind_file(Path::new("a.ts"), "undo").unwrap();
-    assert_eq!(
-        fs::read(root.path().join("a.ts")).unwrap(),
-        b"changed\r\n"
-    );
+    assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"changed\r\n");
 }
 
 fn commit_at(root: &Path, time: &str, args: &[&str]) {
@@ -846,7 +843,12 @@ fn a_huge_change_is_saved_and_compared_quickly() {
     let second = save(&mut store, "a.ts", &text('y'));
     let old = store.resolve("a.ts", &first.to_string()).unwrap();
     let new = store.resolve("a.ts", &second.to_string()).unwrap();
-    assert!(store.compare("a.ts", &old, &new).unwrap().contains("+y59999"));
+    assert!(
+        store
+            .compare("a.ts", &old, &new)
+            .unwrap()
+            .contains("+y59999")
+    );
     assert!(begun.elapsed().as_secs() < 30, "{:?}", begun.elapsed());
 }
 
@@ -910,7 +912,11 @@ fn going_back_by_time_follows_this_branch_not_a_merged_one() {
     let mut store = open(path);
     // 2026-01-01 12:30 UTC
     let preview = store.preview_at(1_767_270_600_000).unwrap();
-    let plan = preview.plans.iter().find(|plan| plan.path == "a.ts").unwrap();
+    let plan = preview
+        .plans
+        .iter()
+        .find(|plan| plan.path == "a.ts")
+        .unwrap();
     assert_eq!(store.version_bytes("a.ts", &plan.version).unwrap(), b"v2\n");
 }
 
@@ -960,7 +966,10 @@ fn files_left_out_by_a_sparse_checkout_are_not_deleted_files() {
     fs::write(path.join("big/one.ts"), b"one\n").unwrap();
     git(path, &["add", "-A"]);
     git(path, &["commit", "-qm", "big"]);
-    git(path, &["sparse-checkout", "set", "--no-cone", "/*", "!/big/"]);
+    git(
+        path,
+        &["sparse-checkout", "set", "--no-cone", "/*", "!/big/"],
+    );
     assert!(!path.join("big/one.ts").exists());
     let mut store = open(path);
     store.capture(&[]).unwrap();
@@ -976,10 +985,19 @@ fn a_full_store_is_trimmed_quickly() {
     save(&mut store, "a.ts", b"start\n");
     store.index.execute_batch("BEGIN").unwrap();
     for id in 0..30_000 {
-        store.index.execute("INSERT INTO blobs VALUES(?1,8192)", [format!("{id:064}")]).unwrap();
+        store
+            .index
+            .execute("INSERT INTO blobs VALUES(?1,8192)", [format!("{id:064}")])
+            .unwrap();
         store.index.execute("INSERT INTO loops(worktree,path,blob_hash,ts,message,auto_label,head_sha,pinned,size,kind,deleted,mode) VALUES(?1,'b.ts',?2,?3,'x',1,'',0,1,'save',0,420)", rusqlite::params![store.repo.worktree, format!("{id:064}"), id]).unwrap();
     }
-    store.index.execute("UPDATE meta SET value=CAST(value AS INTEGER)+30000*8192 WHERE key='blob_bytes'", []).unwrap();
+    store
+        .index
+        .execute(
+            "UPDATE meta SET value=CAST(value AS INTEGER)+30000*8192 WHERE key='blob_bytes'",
+            [],
+        )
+        .unwrap();
     store.index.execute_batch("COMMIT").unwrap();
     store.config.store_cap_bytes = 200_000_000;
     let begun = std::time::Instant::now();
@@ -998,7 +1016,12 @@ fn an_edit_that_keeps_size_and_file_time_is_noticed() {
     let time = fs::metadata(&path).unwrap().modified().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
     fs::write(&path, b"bbb\n").unwrap();
-    fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
     assert_eq!(store.capture(&[]).unwrap().saved, 1);
 }
 

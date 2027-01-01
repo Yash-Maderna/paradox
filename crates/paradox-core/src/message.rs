@@ -31,9 +31,7 @@ fn comment_style(path: &Path, opening: &str) -> bool {
     let styles: &[&str] = match extension.as_str() {
         "json" | "log" | "csv" | "tsv" | "patch" | "diff" | "hs" | "lhs" => &[],
         "txt" | "text" | "rst" | "adoc" | "org" => &["//>"],
-        "html" | "htm" | "xhtml" | "md" | "markdown" | "mdx" | "xml" | "svg" | "xaml" => {
-            &["<!-->"]
-        }
+        "html" | "htm" | "xhtml" | "md" | "markdown" | "mdx" | "xml" | "svg" | "xaml" => &["<!-->"],
         "sql" | "psql" | "mysql" | "pgsql" | "ddl" => &["--", "/*>"],
         "lua" | "elm" | "ada" | "adb" | "ads" | "vhd" | "vhdl" | "applescript" => &["--"],
         "tex" | "sty" | "cls" | "bib" | "erl" | "hrl" | "m" | "pro" => &["%>", "//>", "/*>"],
@@ -43,9 +41,7 @@ fn comment_style(path: &Path, opening: &str) -> bool {
             &[";>", "#>", "//>", "/*>"]
         }
         "py" | "pyi" | "rb" | "sh" | "bash" | "zsh" | "fish" | "pl" | "pm" | "r" | "yml"
-        | "yaml" | "toml" | "ex" | "exs" | "jl" | "ps1" | "tcl" | "cmake" | "mk" | "env" => {
-            &["#>"]
-        }
+        | "yaml" | "toml" | "ex" | "exs" | "jl" | "ps1" | "tcl" | "cmake" | "mk" | "env" => &["#>"],
         "css" => &["/*>"],
         _ => &["//>", "#>", "/*>", "<!-->"],
     };
@@ -221,7 +217,11 @@ mod tests {
             ("a.ts", "//>\ncode\n"),
             ("quote.md", "#> text\n"),
         ] {
-            assert_eq!(marker_range(Path::new(path), text.as_bytes()), None, "{path}");
+            assert_eq!(
+                marker_range(Path::new(path), text.as_bytes()),
+                None,
+                "{path}"
+            );
         }
         let text = "\u{feff}//> note\ncode\n".as_bytes();
         assert_eq!(marker_range(Path::new("a.ts"), text), Some(3..12));
