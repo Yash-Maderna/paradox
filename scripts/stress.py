@@ -46,7 +46,9 @@ class Project:
         self.git('init', '-q', '--initial-branch=main')
         self.git('config', 'core.autocrlf', rng.choice(['true', 'false', 'input']))
         for name in NAMES:
-            self.write(name, self.content())
+            data = self.content()
+            # A note from before Paradox was set up would stay in the first commit.
+            self.write(name, data.replace(b'//>', b'// '))
         self.git('add', '-A')
         self.git('commit', '-qm', 'start')
         self.git('branch', 'other')
@@ -202,7 +204,7 @@ def restore_any(p, shown, name, wanted):
     """Find these contents among the newest copies, and remember which one it is."""
     if p.read(name) == wanted:
         p.write(name, b'something else')
-    for number in p.ids(shown)[:8]:
+    for number in p.ids(shown):
         p.paradox('rewind', shown, str(number))
         if p.read(name) == wanted:
             p.saved[name][number] = wanted

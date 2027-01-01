@@ -245,13 +245,28 @@ impl Repo {
 
     fn git_tracked(&self, selected: &[String]) -> Result<HashSet<String>> {
         let mut args = vec!["--literal-pathspecs", "ls-files", "--cached", "-z", "--"];
-        args.extend(selected.iter().map(String::as_str));
+        // Systems limit how long a command can be, Windows to about 32,000
+        // characters. Above that, list everything and choose here.
+        let long = selected.iter().map(|path| path.len() + 3).sum::<usize>() > 20_000;
+        if !long {
+            args.extend(selected.iter().map(String::as_str));
+        }
         let output = self.git(&args)?;
+        let chosen: HashSet<&str> = selected.iter().map(String::as_str).collect();
+        let wanted = |path: &str| {
+            !long
+                || chosen.contains(path)
+                || path
+                    .match_indices('/')
+                    .any(|(at, _)| chosen.contains(&path[..at]))
+        };
         let tracked: HashSet<String> = output
             .stdout
             .split(|b| *b == 0)
             .filter(|p| !p.is_empty())
-            .filter_map(|p| std::str::from_utf8(p).ok().map(str::to_owned))
+            .filter_map(|p| std::str::from_utf8(p).ok())
+            .filter(|path| wanted(path))
+            .map(str::to_owned)
             .collect();
         Ok(tracked)
     }

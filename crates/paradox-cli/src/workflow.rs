@@ -73,8 +73,13 @@ pub fn hook(event: &str, globals: &[OsString]) -> Result<()> {
             files.sort();
             files.dedup();
             if !files.is_empty() {
-                let mut store = LoopStore::open(Repo::discover(globals)?)?;
-                store.capture(&files)?;
+                let repo = Repo::discover(globals)?;
+                match LoopStore::try_open(repo.clone(), std::time::Duration::from_secs(1))? {
+                    Some(mut store) => {
+                        store.capture(&files)?;
+                    }
+                    None => paradox_core::pending::enqueue(&repo, &files)?,
+                }
             }
         }
         _ => anyhow::bail!("unknown internal hook event"),
