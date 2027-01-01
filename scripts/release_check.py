@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 program = str(Path(sys.argv[1]).resolve())
@@ -31,6 +32,17 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
     assert file.read_bytes() == b'first\n'
     run(program, 'rewind', 'cart.ts', 'undo')
     assert file.read_bytes() == b'broken\n'
+    # A file that was never committed, and a later commit of another file.
+    (root / 'new.ts').write_bytes(b'draft\n')
+    run(program, 'track', 'new.ts')
+    run(program, 'loop', 'new.ts')
+    time.sleep(1.1)
+    run(program, 'commit', '-m', 'only the cart', '--', 'cart.ts')
+    time.sleep(1.1)
+    assert 'save' in run(program, 'loops', 'new.ts') or 'scan' in run(program, 'loops', 'new.ts')
+    (root / 'new.ts').write_bytes(b'mistake\n')
+    run(program, 'rewind', 'new.ts', '1s')
+    assert (root / 'new.ts').read_bytes() == b'draft\n'
     assert run(program, 'status', '--short') == run('git', 'status', '--short')
     assert 'version' in run(program, '--help')
 print('installed program works')

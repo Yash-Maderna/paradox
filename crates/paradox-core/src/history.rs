@@ -385,8 +385,7 @@ impl LoopStore {
     /// because that is when the other branch's change arrived here.
     fn last_change(&self, path: &str, commit: &str) -> Result<Option<i64>> {
         let changed = |path: &str| -> Result<Option<i64>> {
-            let output = self.repo.git(&[
-                "--no-lazy-fetch",
+            let output = self.repo.git_offline(&[
                 "--literal-pathspecs",
                 "log",
                 "-1",

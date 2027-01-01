@@ -132,7 +132,19 @@ impl Repo {
     }
 
     pub fn git(&self, args: &[&str]) -> Result<Output> {
-        let result = self.command(args).output()?;
+        Self::finish(self.command(args))
+    }
+
+    /// Read history without downloading missing parts of a partial clone.
+    /// Git before 2.45 rejects the matching option but ignores this variable.
+    pub(crate) fn git_offline(&self, args: &[&str]) -> Result<Output> {
+        let mut command = self.command(args);
+        command.env("GIT_NO_LAZY_FETCH", "1");
+        Self::finish(command)
+    }
+
+    fn finish(mut command: std::process::Command) -> Result<Output> {
+        let result = command.output()?;
         ensure!(
             result.status.success(),
             "Git operation failed: {}",
@@ -260,19 +272,12 @@ impl Repo {
             String::from_utf8_lossy(&head.stderr)
         );
         let head = std::str::from_utf8(&head.stdout)?.trim();
-        let commits = self.git(&[
-            "--no-lazy-fetch",
-            "rev-list",
-            "--first-parent",
-            "--max-count=4",
-            head,
-        ])?;
+        let commits = self.git_offline(&["rev-list", "--first-parent", "--max-count=4", head])?;
         let boundary = std::str::from_utf8(&commits.stdout)?
             .lines()
             .last()
             .context("missing timeline boundary")?;
-        let changed = self.git(&[
-            "--no-lazy-fetch",
+        let changed = self.git_offline(&[
             "diff",
             "--name-only",
             "-z",
@@ -299,8 +304,7 @@ impl Repo {
 
     /// Index/HEAD comparison only; never a working-tree stat scan on saves.
     pub fn staged_renames(&self) -> Result<Vec<(String, String)>> {
-        let output = self.git(&[
-            "--no-lazy-fetch",
+        let output = self.git_offline(&[
             "diff",
             "--cached",
             "--name-status",
@@ -323,8 +327,7 @@ impl Repo {
         }
         if commit != self.head {
             let range = format!("{commit}..HEAD");
-            let output = self.git(&[
-                "--no-lazy-fetch",
+            let output = self.git_offline(&[
                 "--literal-pathspecs",
                 "log",
                 "--follow",
