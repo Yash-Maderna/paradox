@@ -203,7 +203,11 @@ fn print_loops(store: LoopStore, path: &str) -> Result<()> {
             text,
             "HEAD  {}  committed baseline{}",
             absolute_time(head.ts),
-            if head.deleted { " (without this file)" } else { "" }
+            if head.deleted {
+                " (without this file)"
+            } else {
+                ""
+            }
         )?;
     }
     // A list that stays empty must not look like a file that is looked after.
