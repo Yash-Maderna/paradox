@@ -41,6 +41,8 @@ fn capture(args: &[OsString], index: usize) {
         }
     };
     if let Some(event) = &options.hook {
+        // Interrupted while it holds Git's lock, it must still remove it.
+        paradox_core::git::outlive_ctrl_c();
         if let Err(error) = workflow::hook(event, &args[..index]) {
             paradox_core::store::log_at(&repo.store, &format!("{event}: {error:#}"));
             if event == "pre-commit" {

@@ -1,19 +1,24 @@
 use similar::{ChangeTag, TextDiff};
 use std::path::Path;
 
+/// Where the first line ends. Very old Mac files have only carriage returns.
+fn line_end(bytes: &[u8]) -> Option<usize> {
+    bytes
+        .iter()
+        .position(|b| *b == b'\n')
+        .or_else(|| bytes.iter().position(|b| *b == b'\r'))
+}
+
 const BOM: &[u8] = b"\xef\xbb\xbf";
 
 /// Return only the permitted message line. A normal file never reads line two.
 pub fn message_line(bytes: &[u8]) -> &[u8] {
     let bytes = bytes.strip_prefix(BOM).unwrap_or(bytes);
-    let end = bytes
-        .iter()
-        .position(|b| *b == b'\n')
-        .unwrap_or(bytes.len());
+    let end = line_end(bytes).unwrap_or(bytes.len());
     let first = bytes[..end].strip_suffix(b"\r").unwrap_or(&bytes[..end]);
     if first.starts_with(b"#!") || first == b"<?php" {
         let rest = bytes.get(end + 1..).unwrap_or_default();
-        let end = rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len());
+        let end = line_end(rest).unwrap_or(rest.len());
         rest[..end].strip_suffix(b"\r").unwrap_or(&rest[..end])
     } else {
         first
@@ -137,10 +142,7 @@ pub fn marker_range(path: &Path, bytes: &[u8]) -> Option<std::ops::Range<usize>>
         return None;
     }
     let bom = if bytes.starts_with(BOM) { BOM.len() } else { 0 };
-    let first_end = bytes
-        .iter()
-        .position(|b| *b == b'\n')
-        .map_or(bytes.len(), |i| i + 1);
+    let first_end = line_end(bytes).map_or(bytes.len(), |i| i + 1);
     let first = bytes[bom..first_end]
         .strip_suffix(b"\n")
         .unwrap_or(&bytes[bom..first_end]);
@@ -150,10 +152,7 @@ pub fn marker_range(path: &Path, bytes: &[u8]) -> Option<std::ops::Range<usize>>
     } else {
         bom
     };
-    let end = bytes[start..]
-        .iter()
-        .position(|b| *b == b'\n')
-        .map_or(bytes.len(), |i| start + i + 1);
+    let end = line_end(&bytes[start..]).map_or(bytes.len(), |i| start + i + 1);
     Some(start..end)
 }
 

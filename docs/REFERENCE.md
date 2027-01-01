@@ -304,6 +304,18 @@ file hide passwords in remote addresses (`https://•••@host/...`). The stor
 is not changed, and commands passed on to Git, such as `paradox remote -v`, print
 what Git prints.
 
+VS Code runs the save command through a shell. Files whose name contains `$`, a
+backtick or `"` are therefore left out there; the watcher and commits still save them.
+
+A note in a file of a multi-commit `git cherry-pick`, `revert` or rebase stays in the
+working file after Git made the commit. Git then sees a local change and can stop at the
+next commit; remove the note line and continue.
+
+A pull in the page previews with what was fetched last. Files that only the newly
+fetched commits would overwrite are not named in that preview.
+
+Paradox needs Git 2.31 or newer.
+
 ## Verification
 
 All tests that execute Paradox create OS temporary repositories **outside** this

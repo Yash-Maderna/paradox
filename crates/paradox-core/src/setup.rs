@@ -425,7 +425,7 @@ fn additions() -> [Edit; 3] {
             file: ".vscode/settings.json".into(),
             parents: vec!["emeraldwalk.runonsave".into()],
             key: "commands".into(),
-            value: json!({"match":".*", "cmd":"paradox loop \"${file}\"", "isAsync":true}),
+            value: json!({"match":"^[^$`\"]*$", "cmd":"paradox loop \"${file}\"", "isAsync":true}),
             existed: None,
         },
         Edit {
@@ -661,6 +661,12 @@ pub fn install(repo: Repo, exe: &Path) -> Result<()> {
         save_manifest(&store, &manifest)?;
         edit_config(repo, manifest.edits.last().context("missing edit")?, false)?;
     }
+    // Kept even without entries of our own, as when the settings came with the
+    // project: it tells the page that Paradox is set up here.
+    let path = manifest_path(repo);
+    if !path.exists() {
+        atomic_write(&path, &serde_json::to_vec_pretty(&manifest)?)?;
+    }
     Ok(())
 }
 
@@ -749,7 +755,7 @@ pub fn uninstall(repo: Repo) -> Result<bool> {
 
 pub fn agent_rule(guide: Option<&Path>) -> String {
     let mut rule = String::from(
-        "Paradox agent rules:\nBefore each edit, write a fresh one-line message using the file's comment style followed by > on line 1 (line 2 after a shebang or <?php). Use /*> message */ for CSS and <!--> message --> for HTML/Markdown/templates; include the closing delimiter. JSON has no comment marker and is auto-labelled.\nUse paradox instead of git; commit with paradox commit. Never undo with raw git reset --hard, checkout -- or clean: inspect paradox loops, compare, then rewind.\nAfter creating a file, run paradox track <file>. If your tool has no post-edit hook, ensure paradox watch is running: explicitly start paradox watch --background, or tell the user if it cannot start. Nothing starts it automatically.\n",
+        "Paradox agent rules:\nBefore each edit, write a fresh one-line message on line 1 (line 2 after a shebang or <?php), in exactly one of these forms: //> message for JavaScript, TypeScript, Java, C, C++, C#, Go, Rust, Swift, Kotlin and PHP; #> message for Python, Ruby, shell, PowerShell, YAML and TOML; --> message for SQL and Lua; ;> message for Lisp, Clojure and INI; %> message for TeX and Erlang; /*> message */ for CSS; <!--> message --> for HTML, XML and Markdown, including the closing part. In every other kind of file, JSON too, write no message: it would be committed as text. Those files are labelled automatically.\nUse paradox instead of git; commit with paradox commit. Never undo with raw git reset --hard, checkout -- or clean: inspect paradox loops, compare, then rewind.\nAfter creating a file, run paradox track <file>. If your tool has no post-edit hook, ensure paradox watch is running: explicitly start paradox watch --background, or tell the user if it cannot start. Nothing starts it automatically.\n",
     );
     if let Some(path) = guide {
         rule.push_str(&format!("Read the Paradox guide at {}\n", path.display()));

@@ -529,15 +529,7 @@ pub fn preview(repo: Repo, action: Action) -> Result<Plan> {
     let fingerprint = fingerprint(&mut git, &paths)?;
     let destructive = destructive(&action);
     let config = Config::load(&git.repo.store)?;
-    let mut builder = globset::GlobSetBuilder::new();
-    for pattern in &config.secrets_denylist {
-        builder.add(
-            globset::GlobBuilder::new(pattern)
-                .literal_separator(true)
-                .build()?,
-        );
-    }
-    let denied = builder.build()?;
+    let denied = config.denylist()?;
     let mut safety = Vec::new();
     let mut skipped = Vec::new();
     let mut losses = Vec::new();

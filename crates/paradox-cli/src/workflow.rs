@@ -127,6 +127,23 @@ pub fn init(args: &[OsString], index: usize) -> Result<i32> {
     }
     ensure!(guide.is_none(), "--guide-path requires --print-agent-rule");
     let mut globals = args[..index].to_vec();
+    let there = Repo::discover(&globals);
+    if rest.is_empty()
+        && let Err(error) = there
+    {
+        // A project that Git refuses or cannot read must not get a second one
+        // inside it.
+        let mut ask = globals.clone();
+        ask.extend(["rev-parse", "--git-dir"].map(OsString::from));
+        let answer = paradox_core::git::command(&ask)
+            .env("LC_ALL", "C")
+            .output()?;
+        ensure!(
+            !answer.status.success()
+                && String::from_utf8_lossy(&answer.stderr).contains("not a git repository"),
+            "{error:#}"
+        );
+    }
     if !rest.is_empty() || Repo::discover(&globals).is_err() {
         ensure!(!uninstall, "uninstall requires an existing repository");
         let mut command = globals.clone();

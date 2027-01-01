@@ -975,3 +975,36 @@ fn a_password_in_a_remote_address_is_not_shown_or_changed() {
     let log = fs::read_to_string(f.repo().store.join("log")).unwrap();
     assert!(log.contains("https://•••@") && !log.contains("example-password"));
 }
+
+#[test]
+fn a_secret_file_in_capitals_is_named_and_does_not_block_the_action() {
+    let f = Fixture::new();
+    f.initial();
+    fs::write(f.0.path().join("Server.PEM"), "one\n").unwrap();
+    f.git(&["add", "-A"]);
+    f.git(&["commit", "-qm", "key"]);
+    fs::write(f.0.path().join("Server.PEM"), "two\n").unwrap();
+    let action = Action::Discard {
+        paths: vec!["Server.PEM".into()],
+    };
+    let plan = ui_actions::preview(f.repo(), action).unwrap();
+    assert!(
+        serde_json::to_string(&plan)
+            .unwrap()
+            .contains("secret denylist")
+    );
+    ui_actions::validate_plan(&f.repo(), &plan).unwrap();
+}
+
+#[test]
+fn a_minified_file_does_not_stop_a_rebase_from_going_on() {
+    let f = Fixture::new();
+    f.initial();
+    fs::write(f.0.path().join("app.min.js"), "x".repeat(70_000)).unwrap();
+    fs::write(f.0.path().join("note.ts"), "//> private\ncode\n").unwrap();
+    f.git(&["add", "-A"]);
+    assert_eq!(
+        paradox_core::commit::staged_marker_paths(&f.repo()).unwrap(),
+        ["note.ts"]
+    );
+}
