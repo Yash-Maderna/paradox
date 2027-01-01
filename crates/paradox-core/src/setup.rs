@@ -617,6 +617,15 @@ pub fn install(repo: Repo, exe: &Path) -> Result<()> {
         atomic_write(&path, script.as_bytes())?;
         executable(&path)?;
     }
+    // An earlier version entered the same command without leaving out names
+    // that a shell would run. Ours is replaced, not joined by a second one.
+    let mut old = additions[0].value.clone();
+    old["match"] = json!(".*");
+    if let Some(at) = manifest.edits.iter().position(|edit| edit.value == old) {
+        edit_config(repo, &manifest.edits[at], true)?;
+        manifest.edits.remove(at);
+        save_manifest(&store, &manifest)?;
+    }
     for edit in additions {
         if manifest
             .edits

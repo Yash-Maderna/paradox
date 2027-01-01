@@ -18,7 +18,7 @@ pub fn hide_passwords(text: &str) -> String {
             .next()
             .unwrap_or_default();
         let end = after
-            .find(|c: char| c.is_whitespace() || "/?#'\"<>".contains(c))
+            .find(|c: char| c.is_whitespace() || "/?#".contains(c))
             .unwrap_or(after.len());
         rest = after;
         if scheme.is_empty() {
@@ -66,10 +66,20 @@ mod tests {
                 "fatal: 'https://sam:example-password@example.com/shop.git' failed",
                 "fatal: 'https://•••@example.com/shop.git' failed",
             ),
-            ("https://example-key@example.com/a", "https://•••@example.com/a"),
-            ("https://sam:p@ss@example.com/a", "https://•••@example.com/a"),
+            (
+                "https://example-key@example.com/a",
+                "https://•••@example.com/a",
+            ),
+            (
+                "https://sam:p@ss@example.com/a",
+                "https://•••@example.com/a",
+            ),
+            ("'https://sam:pa'ss@example.com/a'", "'https://•••@example.com/a'"),
             ("ssh://git@example.com/a", "ssh://git@example.com/a"),
-            ("ssh://sam:word@example.com/a", "ssh://sam:•••@example.com/a"),
+            (
+                "ssh://sam:word@example.com/a",
+                "ssh://sam:•••@example.com/a",
+            ),
             (
                 "http://a:b@one/x http://c:d@two/y",
                 "http://•••@one/x http://•••@two/y",
