@@ -29,8 +29,8 @@ fn comment_style(path: &Path, opening: &str) -> bool {
         .unwrap_or_default()
         .to_ascii_lowercase();
     let styles: &[&str] = match extension.as_str() {
-        "json" | "txt" | "text" | "log" | "rst" | "adoc" | "org" | "csv" | "tsv" | "patch"
-        | "diff" | "hs" | "lhs" => &[],
+        "json" | "log" | "csv" | "tsv" | "patch" | "diff" | "hs" | "lhs" => &[],
+        "txt" | "text" | "rst" | "adoc" | "org" => &["//>"],
         "html" | "htm" | "xhtml" | "md" | "markdown" | "mdx" | "xml" | "svg" | "xaml" => {
             &["<!-->"]
         }

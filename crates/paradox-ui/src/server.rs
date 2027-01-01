@@ -31,17 +31,34 @@ pub struct UiOptions {
 pub struct UiReady {
     pub address: SocketAddr,
     pub url: String,
+    /// Works once. Other users can see it in the list of running programs.
+    pub open_url: String,
 }
 struct Shared {
     repo: Repo,
     options: UiOptions,
     token: String,
+    open_token: std::sync::Mutex<Option<String>>,
+    cookie: String,
     host: String,
     origin: String,
     tabs: AtomicUsize,
     generation: AtomicU64,
     shutdown: watch::Sender<bool>,
     operations: Arc<crate::operations::Operations>,
+}
+impl Shared {
+    fn use_open_token(&self, given: &str) -> bool {
+        let mut token = self
+            .open_token
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let valid = token.as_deref() == Some(given);
+        if valid {
+            *token = None;
+        }
+        valid
+    }
 }
 type App = Arc<Shared>;
 fn failure(status: StatusCode, code: &str, error: impl ToString) -> Response {
@@ -70,15 +87,18 @@ async fn authenticate(State(app): State<App>, request: Request, next: Next) -> R
     }
     if request.method() == Method::GET
         && request.uri().path() == "/"
-        && let Some(query) = request.uri().query()
-        && query == format!("token={}", app.token)
+        && let Some(given) = request
+            .uri()
+            .query()
+            .and_then(|query| query.strip_prefix("token="))
+        && (given == app.token || app.use_open_token(given))
     {
         let mut response = Redirect::to("/").into_response();
         response.headers_mut().insert(
             header::SET_COOKIE,
             format!(
-                "paradox_session={}; Path=/; HttpOnly; SameSite=Strict",
-                app.token
+                "{}={}; Path=/; HttpOnly; SameSite=Strict",
+                app.cookie, app.token
             )
             .parse()
             .expect("hex cookie"),
@@ -91,7 +111,8 @@ async fn authenticate(State(app): State<App>, request: Request, next: Next) -> R
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
-        .any(|cookie| cookie.trim().strip_prefix("paradox_session=") == Some(app.token.as_str()));
+        .filter_map(|cookie| cookie.trim().split_once('='))
+        .any(|(name, value)| name == app.cookie && value == app.token);
     if !authorized {
         return failure(
             StatusCode::UNAUTHORIZED,
@@ -381,18 +402,26 @@ pub async fn serve(
 ) -> Result<()> {
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
     let address = listener.local_addr()?;
-    let mut random = [0_u8; 32];
-    getrandom::fill(&mut random)
-        .map_err(|error| anyhow::anyhow!("session entropy unavailable: {error}"))?;
-    let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+    let secret = || -> Result<String> {
+        let mut random = [0_u8; 32];
+        getrandom::fill(&mut random)
+            .map_err(|error| anyhow::anyhow!("session entropy unavailable: {error}"))?;
+        Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
+    };
+    let token = secret()?;
+    let open_token = secret()?;
     let host = address.to_string();
     let origin = format!("http://{host}");
     let url = format!("{origin}/?token={token}");
+    let open_url = format!("{origin}/?token={open_token}");
     let (shutdown, mut receiver) = watch::channel(false);
     let app = Arc::new(Shared {
         repo,
         options,
         token,
+        open_token: std::sync::Mutex::new(Some(open_token)),
+        // Browsers share cookies between ports; a second project needs its own.
+        cookie: format!("paradox_session_{}", address.port()),
         host,
         origin,
         tabs: AtomicUsize::new(0),
@@ -431,10 +460,26 @@ pub async fn serve(
     let shutdown_sender = app.shutdown.clone();
     let operations = app.operations.clone();
     delayed_shutdown(app, 0, Duration::from_secs(60));
-    on_ready(UiReady { address, url });
-    axum::serve(listener, router).with_graceful_shutdown(async move {
+    on_ready(UiReady {
+        address,
+        url,
+        open_url,
+    });
+    let (finished, closing) = tokio::sync::oneshot::channel::<()>();
+    let server = axum::serve(listener, router).with_graceful_shutdown(async move {
         tokio::select! { _ = tokio::signal::ctrl_c() => { let _ = shutdown_sender.send(true); }, _ = async { while !*receiver.borrow_and_update() { if receiver.changed().await.is_err() { break; } } } => {} }
         operations.shutdown().await;
-    }).await?;
+        let _ = finished.send(());
+    });
+    // A connection that never finishes its request must not keep us running.
+    tokio::select! {
+        result = async { server.await } => result?,
+        () = async {
+            if closing.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        } => {}
+    }
     Ok(())
 }
