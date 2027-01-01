@@ -285,3 +285,25 @@ fn interrupted_rewinds_keep_undo_data_recover_leases_and_suppress_self_writes() 
         assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"bad\n");
     }
 }
+
+#[test]
+fn a_list_left_open_in_a_pager_does_not_block_other_commands() {
+    let root = fixture();
+    save(root.path(), b"first\n");
+    {
+        let store = open(root.path());
+        store.index.execute_batch("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000) INSERT INTO loops(worktree,path,blob_hash,ts,message,auto_label,head_sha,pinned,size,kind,deleted,mode) SELECT worktree,path,blob_hash,ts,'a long message to fill the pipe',1,'',0,size,'save',0,mode FROM loops,n WHERE id=1").unwrap();
+    }
+    let mut pager = command(env!("CARGO_BIN_EXE_paradox"), root.path())
+        .args(["loops", "a.ts"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(pager.try_wait().unwrap().is_none(), "the list was too short");
+    let begun = std::time::Instant::now();
+    success(root.path(), &["rewind", "a.ts", "HEAD"]);
+    assert!(begun.elapsed().as_secs() < 20);
+    pager.kill().unwrap();
+    pager.wait().unwrap();
+}

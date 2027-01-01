@@ -823,7 +823,7 @@ fn a_damaged_or_missing_copy_does_not_stop_later_saves_and_is_healed() {
     fs::remove_file(&file).unwrap();
     save(&mut store, "a.ts", b"one\n");
     assert_eq!(store.blobs.get(&hash).unwrap(), b"one\n");
-    fs::remove_file(&file).unwrap();
+    fs::write(&file, b"").unwrap();
     fs::write(root.path().join("a.ts"), b"one\n").unwrap();
     store.capture(&[PathBuf::from("a.ts")]).unwrap();
     assert_eq!(store.blobs.get(&hash).unwrap(), b"one\n");
@@ -1056,4 +1056,98 @@ fn a_save_made_while_going_back_is_never_lost() {
             });
         assert!(kept || cfg!(windows), "round {round} was lost");
     }
+}
+
+#[test]
+fn two_files_that_git_takes_for_a_rename_keep_their_own_copies() {
+    let root = fixture();
+    let path = root.path();
+    let text = "one\ntwo\nthree\nfour\nfive\nsix\n";
+    fs::write(path.join("a.ts"), text).unwrap();
+    fs::write(path.join("b.ts"), text).unwrap();
+    git(path, &["commit", "-qam", "alike"]);
+    let mut store = open(path);
+    let a = save(&mut store, "a.ts", format!("{text}a\n").as_bytes());
+    let b = save(&mut store, "b.ts", format!("{text}b\n").as_bytes());
+    // One is deleted and the other renamed: Git cannot know which is which.
+    fs::remove_file(path.join("a.ts")).unwrap();
+    git(path, &["rm", "-q", "--cached", "a.ts"]);
+    git(path, &["mv", "b.ts", "c.ts"]);
+    store.capture(&[]).unwrap();
+    git(path, &["mv", "c.ts", "b.ts"]);
+    store.capture(&[]).unwrap();
+    for (file, id, last) in [("a.ts", a, "a"), ("b.ts", b, "b")] {
+        store.rewind_file(Path::new(file), &id.to_string()).unwrap();
+        assert_eq!(
+            fs::read_to_string(path.join(file)).unwrap(),
+            format!("{text}{last}\n")
+        );
+    }
+}
+
+#[test]
+fn saving_the_same_text_again_after_a_rewind_is_remembered() {
+    let root = fixture();
+    let mut store = open(root.path());
+    let first = save(&mut store, "a.ts", b"v1\n");
+    save(&mut store, "a.ts", b"v3\n");
+    store
+        .rewind_file(Path::new("a.ts"), &first.to_string())
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    save(&mut store, "a.ts", b"v3\n");
+    std::thread::sleep(std::time::Duration::from_millis(2000));
+    save(&mut store, "a.ts", b"v4\n");
+    store.rewind_file(Path::new("a.ts"), "1s").unwrap();
+    assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"v3\n");
+}
+
+#[test]
+fn worktrees_keep_their_own_copies_when_copied_or_replaced() {
+    let root = fixture();
+    let place = tempfile::tempdir().unwrap();
+    let at = |name: &str| place.path().join(name).join("task");
+    git(
+        root.path(),
+        &["worktree", "add", "-qb", "one", at("x").to_str().unwrap()],
+    );
+    let id = save(&mut open(&at("x")), "a.ts", b"branch one\n");
+    // Moved by Git: the copies come along.
+    fs::create_dir(place.path().join("y")).unwrap();
+    git(
+        root.path(),
+        &[
+            "worktree",
+            "move",
+            at("x").to_str().unwrap(),
+            at("y").to_str().unwrap(),
+        ],
+    );
+    assert!(open(&at("y")).resolve("a.ts", &id.to_string()).is_ok());
+    // Copied by hand: both exist, and the first keeps its own.
+    fs::create_dir(at("z").parent().unwrap()).unwrap();
+    fs::create_dir(at("z")).unwrap();
+    for name in [".git", "a.ts", "b.ts"] {
+        fs::copy(at("y").join(name), at("z").join(name)).unwrap();
+    }
+    assert!(open(&at("z")).loops("a.ts").unwrap().is_empty());
+    assert_eq!(open(&at("y")).loops("a.ts").unwrap().len(), 1);
+    fs::remove_dir_all(at("z")).unwrap();
+    // Removed, and a new one with the same name: a fresh start.
+    git(
+        root.path(),
+        &["worktree", "remove", "--force", at("y").to_str().unwrap()],
+    );
+    git(
+        root.path(),
+        &["worktree", "add", "-qb", "two", at("x").to_str().unwrap()],
+    );
+    fs::write(at("x").join("b.ts"), b"new\n").unwrap();
+    assert!(
+        open(&at("x"))
+            .loops("a.ts")
+            .unwrap()
+            .iter()
+            .all(|row| row.id != id)
+    );
 }

@@ -236,6 +236,11 @@ impl LoopStore {
             index.execute_batch("PRAGMA foreign_keys=ON;")?;
             migration?;
         }
+        // Other names a copy is known by, after its file was renamed.
+        index.execute_batch(
+            "CREATE TABLE IF NOT EXISTS loop_names(path TEXT NOT NULL,id INTEGER NOT NULL REFERENCES loops(id) ON DELETE CASCADE,at INTEGER NOT NULL,PRIMARY KEY(path,id)) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS loop_names_id ON loop_names(id);",
+        )?;
         // The exclusive repository lock proves any remaining operation leases
         // came from a terminated process. Permanent user pins are not in here.
         if index.query_row("SELECT EXISTS(SELECT 1 FROM operation_pins)", [], |row| {
@@ -282,12 +287,12 @@ impl LoopStore {
     }
 
     pub fn loops(&self, path: &str) -> Result<Vec<Loop>> {
-        let mut statement = self.index.prepare("SELECT id,path,blob_hash,ts,message,auto_label,head_sha,pinned,size,kind,deleted,mode FROM loops WHERE worktree=?1 AND path=?2 ORDER BY ts DESC,id DESC")?;
+        let mut statement = self.index.prepare("SELECT id,path,blob_hash,ts,message,auto_label,head_sha,pinned,size,kind,deleted,mode FROM loops WHERE worktree=?1 AND (path=?2 OR id IN (SELECT id FROM loop_names WHERE path=?2)) ORDER BY ts DESC,id DESC")?;
         Ok(statement
             .query_map(params![self.repo.worktree, path], |r| {
                 Ok(Loop {
                     id: r.get(0)?,
-                    path: r.get(1)?,
+                    path: path.to_owned(),
                     blob_hash: r.get(2)?,
                     ts: r.get(3)?,
                     message: r.get(4)?,
@@ -334,7 +339,12 @@ impl LoopStore {
         report: &CaptureReport,
     ) -> Result<Vec<String>> {
         let mut notes = Vec::new();
-        if report.saved + report.unchanged >= inputs.len() {
+        // One folder stands for many files, so the numbers say nothing then.
+        let folders = inputs.iter().any(|input| {
+            let path = self.repo.root.join(&self.repo.prefix).join(input);
+            path.is_dir()
+        });
+        if !folders && report.saved + report.unchanged >= inputs.len() {
             return Ok(notes);
         }
         let paths = inputs
@@ -602,6 +612,19 @@ impl LoopStore {
         Ok(report)
     }
 
+    /// The newest copy: its contents, whether the file was gone, and whether a
+    /// rewind put something else in its place right after.
+    fn newest(&self, path: &str) -> Result<Option<(String, bool, bool)>> {
+        Ok(self
+            .index
+            .query_row(
+                "SELECT blob_hash,deleted,EXISTS(SELECT 1 FROM meta WHERE key='restored/'||loops.id) FROM loops WHERE worktree=?1 AND path=?2 ORDER BY ts DESC,id DESC LIMIT 1",
+                params![self.repo.worktree, path],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?)
+    }
+
     fn capture_one(
         &mut self,
         path: &str,
@@ -620,10 +643,8 @@ impl LoopStore {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
             }
-            let latest: Option<bool> = self.index.query_row(
-                "SELECT deleted FROM loops WHERE worktree=?1 AND path=?2 ORDER BY ts DESC,id DESC LIMIT 1",
-                params![self.repo.worktree,path], |row| row.get(0)).optional()?;
-            if latest == Some(true) {
+            let latest = self.newest(path)?;
+            if latest.as_ref().is_some_and(|(_, deleted, replaced)| *deleted && !replaced) {
                 return Ok((false, false, false));
             }
             if latest.is_none() {
@@ -689,19 +710,18 @@ impl LoopStore {
             "file changed during capture; next save will retry"
         );
         let hash = blake3::hash(&bytes).to_hex().to_string();
-        let latest = self.index.query_row("SELECT blob_hash,deleted FROM loops WHERE worktree=?1 AND path=?2 ORDER BY ts DESC,id DESC LIMIT 1",
-            params![self.repo.worktree,path], |r| Ok((r.get::<_,String>(0)?, r.get::<_,bool>(1)?))).optional()?;
+        let latest = self.newest(path)?;
         if latest
             .as_ref()
-            .is_some_and(|(old, deleted)| !deleted && old == &hash)
-            && self.blobs.exists(&hash)?
+            .is_some_and(|(old, deleted, replaced)| !deleted && !replaced && old == &hash)
+            && self.blobs.get(&hash).is_ok()
         {
             self.cache_write(path, state, &hash)?;
             return Ok((false, true, false));
         }
         let previous = match latest {
             // Only for the label. A damaged copy must not stop later saves.
-            Some((old, false)) => self.blobs.get(&old).unwrap_or_default(),
+            Some((old, false, _)) => self.blobs.get(&old).unwrap_or_default(),
             _ => Vec::new(),
         };
         let (message, auto_label) = match kind.1 {
