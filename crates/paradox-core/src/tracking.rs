@@ -81,11 +81,12 @@ impl LoopStore {
     /// copies belong to the name that exists now.
     fn follow_undone_renames(&self) -> Result<()> {
         let prefix = format!("alias/{}/", self.repo.worktree);
+        let length = i64::try_from(prefix.len())?;
         let current: Vec<String> = self
             .index
             .prepare("SELECT substr(key,?1) FROM meta WHERE substr(key,1,?2)=?3")?
             .query_map(
-                rusqlite::params![prefix.len() + 1, prefix.len(), prefix],
+                rusqlite::params![length + 1, length, prefix],
                 |row| row.get(0),
             )?
             .collect::<rusqlite::Result<_>>()?;
