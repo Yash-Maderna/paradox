@@ -98,6 +98,22 @@ fn renamed_shell_hook(previous: &Path) -> Option<(String, PathBuf)> {
     Some((interpreter.to_string(), original))
 }
 
+/// A moved program is looked up again. When it is gone the commit goes ahead,
+/// unless a message line that Paradox would have removed is about to be committed.
+const MISSING_BEFORE_COMMIT: &str = r#"if [ ! -x "$paradox_exe" ] && ! paradox_exe=$(command -v paradox); then
+  if git diff --cached --unified=0 --no-color --no-ext-diff --no-textconv | awk '
+    /^@@/ { split($3, at, /[+,]/); line = at[2]; next }
+    /^\+/ { if (line && line <= 2 && $0 ~ /^\+(\/\/>|#>|;>|%>|\/\*>|<!-->|--[ \t]*>)/) found = 1; line++ }
+    END { exit !found }'
+  then
+    echo 'paradox: the program was moved or removed, so its message lines (such as //> note) cannot be taken out. Nothing was committed. Remove those lines, or install Paradox again and run: paradox init' >&2
+    exit 1
+  fi
+  echo 'paradox: the program was moved or removed. This commit goes ahead, but saves are not being kept. Install it again and run: paradox init' >&2
+  exit 0
+fi
+"#;
+
 /// Git executes hooks through sh on all supported platforms, including Windows.
 pub fn hook_script(exe: &Path, previous: Option<&Path>, event: Option<&str>) -> Result<String> {
     let mut script = String::from("#!/bin/sh\n# Paradox managed hook\n");
@@ -138,9 +154,15 @@ pub fn hook_script(exe: &Path, previous: Option<&Path>, event: Option<&str>) -> 
     }
     if let Some(event) = event {
         script.push_str(&format!(
-            "exec {} loop --hook {event}\n",
+            "paradox_exe={}\n",
             shell_quote(exe.to_str().context("binary path must be UTF-8")?)
         ));
+        script.push_str(if event == "pre-commit" {
+            MISSING_BEFORE_COMMIT
+        } else {
+            "[ -x \"$paradox_exe\" ] || paradox_exe=$(command -v paradox) || exit 0\n"
+        });
+        script.push_str(&format!("exec \"$paradox_exe\" loop --hook {event}\n"));
     }
     Ok(script)
 }
