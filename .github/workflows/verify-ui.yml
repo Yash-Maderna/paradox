@@ -50,7 +50,7 @@ jobs:
         if: matrix.set == 'database'
       - uses: dtolnay/rust-toolchain@stable
         with: { components: clippy }
-      - run: mkdir -p frontend/dist && echo '<!doctype html>' > frontend/dist/index.html
+      - uses: ./.github/actions/frontend
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --locked --features paradox-cli/fault-injection --no-fail-fast
         if: always()
@@ -68,8 +68,8 @@ jobs:
         with: { name: locks, path: locks }
       - uses: dtolnay/rust-toolchain@stable
       - run: mkdir -p frontend/dist && echo '<!doctype html>' > frontend/dist/index.html
-      - run: cargo build --locked -p paradox-cli --target-dir old
-      - run: git apply --ignore-whitespace locks/small.patch && git apply --ignore-whitespace locks/database.patch && cargo build --locked -p paradox-cli --target-dir new
+      - run: cargo build --locked -p paradox-cli --features paradox-cli/fault-injection --target-dir old
+      - run: git apply --ignore-whitespace locks/small.patch && git apply --ignore-whitespace locks/database.patch && cargo build --locked -p paradox-cli --features paradox-cli/fault-injection --target-dir new
       - run: |
           x=''; [ "$RUNNER_OS" = Windows ] && x=.exe
           PYTHONUTF8=1 python3 scripts/store_upgrade_ci.py old/debug/paradox$x new/debug/paradox$x

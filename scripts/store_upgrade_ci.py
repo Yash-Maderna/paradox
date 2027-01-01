@@ -1,6 +1,7 @@
 """Check that a new Paradox keeps every version an old one saved.
 
 usage: store_upgrade_ci.py OLD_PROGRAM NEW_PROGRAM
+Build both with `--features paradox-cli/fault-injection`.
 
 The old program saves versions and is killed while saving. The new program must
 give back every confirmed version byte for byte, is then killed while saving
@@ -60,7 +61,7 @@ class Check:
         for _ in range(times):
             path = self.write()
             child = subprocess.Popen([program, 'loop', path], cwd=self.root, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            time.sleep(random.uniform(0.05, 1.0) * usual)
+            time.sleep(random.uniform(0.2, 1.0) * usual)
             child.kill()
             if child.wait() == 0:
                 self.confirmed.add(self.serial)
@@ -69,6 +70,36 @@ class Check:
             wal = self.root / '.git/paradox/index.sqlite3-wal'
             interrupted += wal.exists() and wal.stat().st_size > 0
         return killed, interrupted
+
+    def crash(self, program, point):
+        """Die at an exact step of a save and say what is left in the log file."""
+        path = self.write()
+        done = subprocess.run([program, 'loop', path], cwd=self.root, env={**self.env, 'PARADOX_TEST_CRASH_AT': point}, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        assert done.returncode != 0, f'{point}: the program did not crash; was it built with fault-injection?'
+        if point == 'after_gc_commit':
+            self.confirmed.add(self.serial)  # The database had accepted it.
+        wal = self.root / '.git/paradox/index.sqlite3-wal'
+        return wal.stat().st_size if wal.exists() else 0
+
+    def crashes(self, program, rounds):
+        left = []
+        for _ in range(rounds):
+            for point in ['after_blob', 'after_index_insert', 'after_gc_commit']:
+                size = self.crash(program, point)
+                if point == 'after_gc_commit':
+                    left.append(size)
+        assert all(left), f'no unfinished log was left behind: {left}'
+        return len(left)
+
+    def usual(self, program):
+        times = []
+        for _ in range(8):
+            path = self.write()
+            began = time.monotonic()
+            self.must(program, 'loop', path)
+            times.append(time.monotonic() - began)
+            self.confirmed.add(self.serial)
+        return sorted(times)[4]
 
     def rows(self):
         # A copy, so that only the two programs ever open the real store.
@@ -107,20 +138,19 @@ def main():
         for path in FILES:
             (root / path).write_bytes(b'version 0\n')
         check.must('git', 'add', '.')
-        began = time.monotonic()
-        for _ in range(24):
+        for _ in range(16):
             check.save(old)
-        usual = (time.monotonic() - began) / 24
-        print('old program killed, unfinished store files:', check.kill_while_saving(old, 40, usual), flush=True)
-        # Hand over straight after a kill, without the old program tidying up.
+        killed, _ = check.kill_while_saving(old, 30, check.usual(old))
+        print(f'old program: {killed} of 30 kills landed during a save', flush=True)
+        # Hand over with the last save still only in the unfinished log file.
+        print(f'old program: {check.crashes(old, 4)} times left an unfinished log', flush=True)
         check.verify(new, 'old versions in the new program')
-        for _ in range(12):
-            check.save(new)
-        killed, unfinished = check.kill_while_saving(new, 60, usual)
-        print('new program killed, unfinished store files:', (killed, unfinished), flush=True)
-        assert killed >= 15, 'too few kills landed during a save to mean anything'
+        killed, _ = check.kill_while_saving(new, 60, check.usual(new))
+        print(f'new program: {killed} of 60 kills landed during a save', flush=True)
+        assert killed >= 30, 'too few kills landed during a save to mean anything'
+        print(f'new program: {check.crashes(new, 8)} times left an unfinished log', flush=True)
         check.verify(new, 'after killing the new program')
-        check.save(new)
+        check.crashes(new, 1)
         check.verify(old, 'going back to the old program')
 
 
