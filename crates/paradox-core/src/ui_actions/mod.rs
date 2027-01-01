@@ -448,11 +448,12 @@ pub fn execute_with_executable(
     }
     let record = record?;
     let code = record.exit_code;
+    let reason = record.reason();
     git.commands.push(record);
     if code != 0 {
         return Err(ActionError {
             code: "git_failed",
-            message: format!("Git operation exited with {code}; see the command log"),
+            message: reason,
             commands: git.commands,
         }
         .into());

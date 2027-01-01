@@ -945,7 +945,10 @@ pub fn commit(repo: Repo, request: CommitRequest, executable: &Path) -> Result<V
     if outcome.code != 0 {
         return Err(ActionError {
             code: "git_failed",
-            message: "Git commit failed; see the command log".into(),
+            message: outcome.commands.last().map_or_else(
+                || "nothing was committed".to_owned(),
+                crate::commit::CommandRecord::reason,
+            ),
             commands: outcome.commands,
         }
         .into());

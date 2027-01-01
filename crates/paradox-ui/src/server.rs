@@ -113,6 +113,18 @@ async fn authenticate(State(app): State<App>, request: Request, next: Next) -> R
         .flat_map(|value| value.split(';'))
         .filter_map(|cookie| cookie.trim().split_once('='))
         .any(|(name, value)| name == app.cookie && value == app.token);
+    if !authorized && request.method() == Method::GET && request.uri().path() == "/" {
+        // An old tab or bookmark: a person reads this, not the page's own code.
+        let mut response = (
+            StatusCode::UNAUTHORIZED,
+            axum::response::Html(
+                "<!doctype html><html lang=en><meta charset=utf-8><meta name=color-scheme content=\"light dark\"><title>Paradox</title><body style=\"font:16px/1.6 sans-serif;max-width:34em;margin:15vh auto;padding:0 1em\"><h1 style=\"font-size:1.3em\">This link is no longer valid</h1><p>Each start of Paradox has its own link. In your project, run <code>paradox ui</code> again and use the page it opens.</p>",
+            ),
+        )
+            .into_response();
+        secure_headers(&mut response);
+        return response;
+    }
     if !authorized {
         return failure(
             StatusCode::UNAUTHORIZED,
