@@ -247,9 +247,7 @@ pub(crate) fn finish(store: &mut LoopStore) {
                     }
                     let index = rusqlite::Connection::open(store.repo.store.join("index.sqlite3"))?;
                     index.busy_timeout(std::time::Duration::from_secs(5))?;
-                    index.execute_batch(
-                        "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
-                    )?;
+                    index.execute_batch(crate::store::SAFE)?;
                     store.index = index;
                 }
                 Err(error)

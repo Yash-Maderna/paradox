@@ -307,10 +307,21 @@ impl LocalStore {
 }
 
 impl LocalStore {
-    /// The drive has everything that was written without waiting for it.
+    /// Returns once the drive itself has everything that `write` handed to it
+    /// without waiting. An error means that none of it counts as kept.
     pub(crate) fn settle(&self) -> Result<()> {
+        #[cfg(unix)]
+        flush(&File::open(&self.root)?, false)?;
+        // A file that really changed, so that nothing can skip the flush. It
+        // empties the cache of the whole drive, as Git's batch mode does it.
         #[cfg(target_os = "macos")]
-        File::open(&self.root)?.sync_all()?;
+        {
+            let mut file = tempfile::Builder::new()
+                .prefix(".pending-")
+                .tempfile_in(&self.root)?;
+            file.write_all(b"flush")?;
+            file.as_file().sync_all()?;
+        }
         Ok(())
     }
 
@@ -345,7 +356,15 @@ impl LocalStore {
             #[cfg(not(windows))]
             file
         } else {
-            File::open(path)?
+            let file = File::open(&path)?;
+            // It can stem from a run that was ended before it was on the disk.
+            #[cfg(unix)]
+            {
+                flush(&file, wait)?;
+                let parent = path.parent().context("missing parent directory")?;
+                flush(&File::open(parent)?, wait)?;
+            }
+            file
         };
         let logical = file.metadata()?.len();
         let allocated = fs2::FileExt::allocated_size(&file)

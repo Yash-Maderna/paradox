@@ -233,9 +233,9 @@ impl LoopStore {
         if !existing {
             index.execute_batch("PRAGMA application_id=1347961905;")?;
         }
+        index.execute_batch(SAFE)?;
         index.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
-            CREATE TABLE IF NOT EXISTS schema_version(version INTEGER NOT NULL);",
+            "CREATE TABLE IF NOT EXISTS schema_version(version INTEGER NOT NULL);",
         )?;
         let version: Option<i64> = index
             .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
@@ -667,10 +667,13 @@ impl LoopStore {
                 });
             }
         });
-        if let Err(error) = self.blobs.settle() {
-            self.log(&format!("waiting for the disk: {error:#}"));
+        // Only what is surely on the disk may be named in the list.
+        match self.blobs.settle() {
+            Ok(()) => self.fresh = fresh.into_inner().unwrap_or_default(),
+            Err(error) => self.log(&format!(
+                "waiting for the disk failed, saving one by one: {error:#}"
+            )),
         }
-        self.fresh = fresh.into_inner().unwrap_or_default();
     }
 
     fn capture_files(
@@ -852,8 +855,16 @@ impl LoopStore {
         }
         // Bound the WAL after each short-lived command. Blob bytes are durable
         // before references are committed; orphan cleanup can always run later.
-        self.index
-            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        let busy: i64 = self
+            .index
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        if busy != 0 {
+            // Somebody reads the list, so it stays in its journal for now.
+            fs::OpenOptions::new()
+                .write(true)
+                .open(self.repo.store.join("index.sqlite3-wal"))?
+                .sync_all()?;
+        }
         if profile {
             eprintln!("capture profile: durable {:?}", started.elapsed());
         }
@@ -1306,6 +1317,11 @@ impl LoopStore {
         log_at(&self.repo.store, message);
     }
 }
+
+/// The list is on the disk before anything relies on it. On macOS only
+/// `fullfsync` waits for the drive itself; elsewhere it changes nothing.
+pub(crate) const SAFE: &str = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+    PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON; PRAGMA foreign_keys=ON;";
 
 /// A commit goes on when no copies could be made before it, but not silently.
 /// That another command is busy for a moment is no news.
