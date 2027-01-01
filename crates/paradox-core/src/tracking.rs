@@ -105,7 +105,10 @@ impl LoopStore {
                 Err(error) => self.log(&format!("committed rename detection skipped: {error:#}")),
             }
         }
-        self.index.execute("INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![key, self.repo.head])?;
+        self.index.execute(
+            "INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            rusqlite::params![key, self.repo.head],
+        )?;
         Ok(())
     }
 
