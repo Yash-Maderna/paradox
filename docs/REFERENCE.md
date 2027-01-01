@@ -132,6 +132,29 @@ contents before releasing; repeated saves coalesce. Editor saves run asynchronou
 A tracked file disappearing records a `deleted` loop without a blob. Reappearing
 at the same path continues its history; rewind can restore a pre-deletion version.
 
+### The order of the steps, and a power cut
+
+1. The contents of a version are written to a new file, which is handed to the drive
+   and only then gets its final name. The folder is handed to the drive as well.
+2. Paradox waits until the drive itself has the contents. On Linux and Windows every
+   file waits for that by itself (`fsync`, `FlushFileBuffers`). On macOS a single save
+   waits with `F_FULLFSYNC`; many files at once are each handed over with `fsync`, and
+   one `F_FULLFSYNC` of a new small file then empties the cache of the whole drive, as
+   in Git's batch mode. If that fails, none of them counts, and each is saved by itself.
+3. Only then does the list (SQLite) name the versions.
+4. The list itself is on the drive before the command ends, on macOS with
+   `F_FULLFSYNC` as well.
+
+So the list never names a version whose contents are not on the drive. The other way
+round is possible: after a power cut between steps 2 and 4, contents can lie there
+that the list does not name. The command had not ended then, the file still counts as
+changed, and the next look saves it. When another Paradox command is busy, `loop` only
+leaves a note, and that command makes the copy just after.
+
+A drive that says it has written something and has not can break any program's promise.
+The simulated power cuts run on Linux (ext4, XFS, btrfs). For macOS the order of the
+steps is checked, and for Windows only ended programs; no plug was ever pulled.
+
 Messages use `//>`, `#>`, `-->`, `-- >`, `;>`, `%>`, `/*> message */` or
 `<!--> message -->` on the first line. Shebang and standalone `<?php` files use
 line two. Closed markers must end on that line; code after a closing delimiter
