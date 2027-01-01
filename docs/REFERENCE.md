@@ -183,7 +183,8 @@ paradox timeline
 IDs and message substrings select versions of the named file in the current
 worktree. Ambiguous messages fail with a request to use an ID. Relative times
 accept seconds, minutes, hours or days (`30s`, `10m`, `2h`, `1d`), using the newest
-known loop or committed version at/before that time. The list includes UTC
+known loop or committed version at/before that time. Only commits that changed
+the file count, so committing other files never hides a newer save. The list includes UTC
 timestamps, relative ages, kinds, pins, provenance and the HEAD baseline.
 `compare` uses a unified diff, with colors on a terminal; `NO_COLOR` disables them.
 M5's `timeline` picker lists tracked files with uncommitted changes or a net
