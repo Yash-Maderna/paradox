@@ -954,3 +954,67 @@ fn fifty_thousand_tracked_files_ten_minute_idle_footprint() {
         "idle CPU must remain near zero: {cpu_percent}%"
     );
 }
+
+/// Another program can hold a file for a moment after it was saved. No other
+/// event follows then.
+#[test]
+fn a_file_that_cannot_be_read_just_now_is_tried_again() {
+    let temp = fixture(2);
+    let root = temp.path();
+    let mut watch = Session::start(root);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(root.join("src/0.ts"), "held\n").unwrap();
+        fs::set_permissions(root.join("src"), fs::Permissions::from_mode(0)).unwrap();
+        std::thread::sleep(Duration::from_millis(1000));
+        fs::set_permissions(root.join("src"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut held = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .share_mode(0)
+            .open(root.join("src/0.ts"))
+            .unwrap();
+        held.write_all(b"held\n").unwrap();
+        held.sync_all().unwrap();
+        std::thread::sleep(Duration::from_millis(1000));
+        drop(held);
+    }
+    wait_for(|| {
+        store(root)
+            .loops("src/0.ts")
+            .unwrap()
+            .first()
+            .is_some_and(|row| !row.deleted && row.size == 5)
+    });
+    watch.stop();
+}
+
+/// Windows can drop events without a word when many come at once.
+#[cfg(feature = "fault-injection")]
+#[test]
+fn a_lost_event_is_found_when_a_neighbour_changes() {
+    let temp = fixture(3);
+    let root = temp.path();
+    let mut cmd = command(root, env!("CARGO_BIN_EXE_paradox"));
+    let child = cmd
+        .arg("watch")
+        .env("PARADOX_TEST_WATCH_LOSE", "1.ts")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut watch = Session { root, child };
+    wait_for(|| px(root, &["watch", "--status"]).starts_with("running pid="));
+    fs::write(root.join("src/1.ts"), "nobody told\n").unwrap();
+    fs::write(root.join("src/0.ts"), "seen\n").unwrap();
+    wait_for(|| count(root) == 2);
+    assert_eq!(store(root).loops("src/1.ts").unwrap().len(), 1);
+    watch.stop();
+}

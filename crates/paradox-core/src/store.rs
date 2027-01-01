@@ -33,6 +33,8 @@ pub struct CaptureReport {
     pub unchanged: usize,
     pub skipped: usize,
     pub hashed: usize,
+    /// Files that could not be read just now, so trying again can help.
+    pub missed: Vec<String>,
 }
 
 pub struct WatchCapture {
@@ -417,11 +419,54 @@ impl LoopStore {
                 self.log(&format!("watch capture: {error:#}"));
                 CaptureReport {
                     saved: created.len(),
+                    missed: inputs
+                        .iter()
+                        .filter_map(|path| self.repo.relative(path).ok())
+                        .collect(),
                     ..CaptureReport::default()
                 }
             }
         };
         Ok(WatchCapture { report, created })
+    }
+
+    /// Which of these files differ from what was last seen of them.
+    pub(crate) fn changed_unseen(&self, paths: &[String]) -> Result<Vec<String>> {
+        let mut changed = Vec::new();
+        let mut unknown = Vec::new();
+        let mut checked = HashSet::new();
+        for path in paths {
+            if self.denied(path) {
+                continue;
+            }
+            let Ok(meta) = self.repo.regular_file_cached(path, &mut checked) else {
+                continue;
+            };
+            match (meta, self.cache(path)?) {
+                (None, None) => {}
+                (None, Some(_)) => changed.push(path.clone()),
+                (Some(meta), Some(seen)) => {
+                    if stamp(&meta)? != (seen.0, seen.1) {
+                        changed.push(path.clone());
+                    }
+                }
+                (Some(meta), None) => unknown.push((path.clone(), stamp(&meta)?)),
+            }
+        }
+        if !unknown.is_empty() {
+            let dirty = self.repo.dirty()?;
+            self.index.execute_batch("BEGIN IMMEDIATE")?;
+            for (path, state) in unknown {
+                if dirty.contains(&path) {
+                    changed.push(path);
+                } else if let Err(error) = self.cache_write(&path, state, "") {
+                    self.index.execute_batch("ROLLBACK")?;
+                    return Err(error);
+                }
+            }
+            self.index.execute_batch("COMMIT")?;
+        }
+        Ok(changed)
     }
 
     /// Classify only IDs proven to have been inserted by this watcher. Pins and
@@ -582,6 +627,7 @@ impl LoopStore {
                 Err(error) => {
                     self.log(&format!("capture {path}: {error:#}"));
                     report.skipped += 1;
+                    report.missed.push(path);
                 }
             }
         }

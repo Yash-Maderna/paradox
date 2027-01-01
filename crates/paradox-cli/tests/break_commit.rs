@@ -257,7 +257,11 @@ fn setting_up_again_without_the_record_never_makes_a_hook_call_itself() {
         fs::remove_dir_all(root.join(".git/paradox")).unwrap();
         ok(px(root, &["init"]));
         let original = root.join(".git/hooks/pre-commit.paradox-original");
-        assert!(fs::read_to_string(original).unwrap().contains("own-hook-ran"));
+        assert!(
+            fs::read_to_string(original)
+                .unwrap()
+                .contains("own-hook-ran")
+        );
     }
     fs::write(root.join("a.ts"), "//> note\ntwo\n").unwrap();
     git(root, &["commit", "-qam", "two"]);
@@ -306,7 +310,10 @@ fn the_hook_without_its_program_knows_notes_from_real_text() {
                 if line.starts_with("paradox_exe=") {
                     "paradox_exe=/gone/paradox-program\n".to_owned()
                 } else {
-                    format!("{}\n", line.replace("command -v paradox", "command -v gone-paradox"))
+                    format!(
+                        "{}\n",
+                        line.replace("command -v paradox", "command -v gone-paradox")
+                    )
                 }
             })
             .collect();
@@ -327,7 +334,12 @@ fn the_hook_without_its_program_knows_notes_from_real_text() {
             .args(["commit", "-qm", name])
             .output()
             .unwrap();
-        assert_eq!(!output.status.success(), stops, "{name}: {}", errors(&output));
+        assert_eq!(
+            !output.status.success(),
+            stops,
+            "{name}: {}",
+            errors(&output)
+        );
         git(root, &["rm", "-qf", "--cached", "--ignore-unmatch", name]);
         fs::remove_file(root.join(name)).unwrap();
         if !stops {

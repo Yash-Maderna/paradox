@@ -589,9 +589,7 @@ impl LoopStore {
             // not turn into that other file.
             let own: HashSet<i64> = self
                 .index
-                .prepare(
-                    "SELECT id FROM loops WHERE worktree=?1 AND path=?2 AND kind='safety'",
-                )?
+                .prepare("SELECT id FROM loops WHERE worktree=?1 AND path=?2 AND kind='safety'")?
                 .query_map([self.repo.worktree.as_str(), path], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             if !own.is_empty() || current.as_ref().is_some_and(|current| !current.deleted) {

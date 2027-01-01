@@ -189,8 +189,14 @@ fn selected_paths(git: &mut Git, action: &Action) -> Result<Vec<String>> {
             written.insert(std::str::from_utf8(path)?.to_owned());
         }
     }
-    if matches!(action, Action::StashCreate { .. } | Action::Reset { mode: ResetMode::Mixed | ResetMode::Soft, .. })
-    {
+    if matches!(
+        action,
+        Action::StashCreate { .. }
+            | Action::Reset {
+                mode: ResetMode::Mixed | ResetMode::Soft,
+                ..
+            }
+    ) {
         return Ok(paths.into_iter().collect());
     }
     in_the_way(git, &written, &mut paths)?;
@@ -778,10 +784,7 @@ pub(super) fn discard(repo: &Repo, paths: &[String]) -> Result<Vec<crate::commit
             restore_executable_bit(&mut git, &path)?;
         } else {
             write_result(&mut store, &path, None)?;
-            git.checked(
-                &["update-index", "--force-remove", "--", &path],
-                None,
-            )?;
+            git.checked(&["update-index", "--force-remove", "--", &path], None)?;
         }
     }
     Ok(git.commands)
