@@ -324,10 +324,7 @@ async fn loop_rewind(
     let repo = app.repo.clone();
     blocking_edit(app, move || ui_loops::rewind(repo, &request)).await
 }
-async fn loop_keep(
-    State(app): State<App>,
-    Json(request): Json<ui_loops::KeepRequest>,
-) -> Response {
+async fn loop_keep(State(app): State<App>, Json(request): Json<ui_loops::KeepRequest>) -> Response {
     let repo = app.repo.clone();
     blocking_edit(app, move || ui_loops::keep(repo, &request)).await
 }
