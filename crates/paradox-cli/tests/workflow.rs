@@ -294,12 +294,12 @@ fn a_moved_program_does_not_block_git_commit_but_still_keeps_message_lines_out()
     let commit = |on_path: bool, text: &str| {
         fs::write(root.join("a.ts"), text).unwrap();
         git(root, &["add", "a.ts"]);
+        // Cargo can put its own build folder, with a paradox in it, on PATH.
+        let path = std::env::var_os("PATH").unwrap();
+        let others = std::env::split_paths(&path).filter(|folder| !folder.join(name).exists());
+        let all = on_path.then(|| moved.clone()).into_iter().chain(others);
         let mut command = command(root, "git");
-        if on_path {
-            let path = std::env::var_os("PATH").unwrap();
-            let all = std::iter::once(moved.clone()).chain(std::env::split_paths(&path));
-            command.env("PATH", std::env::join_paths(all).unwrap());
-        }
+        command.env("PATH", std::env::join_paths(all).unwrap());
         command.args(["commit", "-qm", "test"]).output().unwrap()
     };
     let committed = || git(root, &["show", "HEAD:a.ts"]);
