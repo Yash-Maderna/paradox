@@ -297,6 +297,11 @@ Unrelated commits and pulls never shorten this window. Size-cap eviction removes
 oldest unpinned loops but never a file's newest loop; if protected history exceeds
 the cap, Paradox warns and keeps it. Other worktrees purge their own loops.
 
+The page, its messages and command log, Paradox's own error messages and its log
+file hide passwords in remote addresses (`https://•••@host/...`). The stored address
+is not changed, and commands passed on to Git, such as `paradox remote -v`, print
+what Git prints.
+
 ## Verification
 
 All tests that execute Paradox create OS temporary repositories **outside** this

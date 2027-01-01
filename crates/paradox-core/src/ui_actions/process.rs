@@ -25,9 +25,18 @@ impl Cancellation {
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ProgressEvent {
-    Command { argv: Vec<String> },
-    Stdout { text: String },
-    Stderr { text: String },
+    Command {
+        #[serde(serialize_with = "crate::address::many")]
+        argv: Vec<String>,
+    },
+    Stdout {
+        #[serde(serialize_with = "crate::address::one")]
+        text: String,
+    },
+    Stderr {
+        #[serde(serialize_with = "crate::address::one")]
+        text: String,
+    },
     Exit { exit_code: i32 },
 }
 

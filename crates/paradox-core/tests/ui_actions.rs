@@ -951,3 +951,27 @@ fn discarding_a_staged_file_leaves_an_unnamed_file_alone() {
     assert_eq!(fs::read(f.0.path().join("d")).unwrap(), b"mine\n");
     assert_eq!(f.git(&["ls-files"]).trim(), "a.ts");
 }
+
+#[test]
+fn a_password_in_a_remote_address_is_not_shown_or_changed() {
+    let f = Fixture::new();
+    f.initial();
+    let address = "https://sam:example-password@127.0.0.1:9/shop.git";
+    f.git(&["remote", "add", "origin", address]);
+    let state = ui_actions::state(f.repo()).unwrap();
+    assert_eq!(
+        state["remotes"][0]["fetch_url"],
+        "https://•••@127.0.0.1:9/shop.git"
+    );
+    // The command log of the page holds what Git printed.
+    assert!(!state.to_string().contains("example-password"), "{state}");
+    assert!(
+        f.git(&["remote", "get-url", "origin"])
+            .contains("example-password")
+    );
+    paradox_core::store::LoopStore::open(f.repo())
+        .unwrap()
+        .log(&format!("fetch {address} failed"));
+    let log = fs::read_to_string(f.repo().store.join("log")).unwrap();
+    assert!(log.contains("https://•••@") && !log.contains("example-password"));
+}

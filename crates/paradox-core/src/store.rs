@@ -1186,6 +1186,7 @@ pub fn log_at(root: &Path, message: &str) {
         let _ = fs::write(&path, b"");
     }
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let message = crate::address::hide_passwords(message);
         let message: String = message.chars().take(1024).collect();
         let _ = writeln!(file, "{} {message}", now().unwrap_or_default());
     }

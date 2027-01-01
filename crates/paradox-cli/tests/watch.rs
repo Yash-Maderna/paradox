@@ -1081,3 +1081,23 @@ fn a_damaged_status_file_is_written_anew() {
     });
     watch.stop();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_page_hears_about_a_folder_that_cannot_be_watched() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = fixture(1);
+    let root = temp.path();
+    fs::create_dir(root.join("closed")).unwrap();
+    fs::write(root.join("closed/a.ts"), "text\n").unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "closed"]);
+    fs::set_permissions(root.join("closed"), fs::Permissions::from_mode(0o300)).unwrap();
+    let mut watch = Session::start(root);
+    let repo =
+        paradox_core::repo::Repo::discover(&["-C".into(), root.as_os_str().to_owned()]).unwrap();
+    let overview = paradox_core::ui_loops::overview(repo).unwrap();
+    watch.stop();
+    fs::set_permissions(root.join("closed"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(overview["protection"]["uncovered"], 1, "{overview}");
+}

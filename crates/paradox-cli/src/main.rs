@@ -219,7 +219,8 @@ fn workflow_result(result: anyhow::Result<i32>) -> i32 {
     match result {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("paradox: {error:#}");
+            let error = format!("{error:#}");
+            eprintln!("paradox: {}", paradox_core::address::hide_passwords(&error));
             1
         }
     }
