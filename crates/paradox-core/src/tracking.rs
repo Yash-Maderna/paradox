@@ -70,7 +70,30 @@ impl LoopStore {
     }
 
     fn apply_git_renames(&self, renames: &[(String, String)]) -> Result<()> {
-        self.move_copies(renames, false)
+        let mut all = renames.to_vec();
+        // Git compares with the last commit: after a second rename it names the
+        // first and the newest name, but the copies are under the one between.
+        for (old, new) in renames {
+            let between: Vec<String> = self
+                .index
+                .prepare("SELECT DISTINCT l.path FROM loops l JOIN loop_names n ON n.id=l.id WHERE l.worktree=?1 AND n.path=?2 AND l.path NOT IN (?2,?3)")?
+                .query_map([&self.repo.worktree, old, new], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            if between.is_empty() {
+                continue;
+            }
+            let present = self.repo.tracked(&between)?;
+            all.extend(
+                between
+                    .into_iter()
+                    .filter(|name| {
+                        !present.contains(name)
+                            && fs::symlink_metadata(self.repo.root.join(name)).is_err()
+                    })
+                    .map(|name| (name, new.clone())),
+            );
+        }
+        self.move_copies(&all, false)
     }
 
     /// Every copy remembers the names it had, so it is found under all of them,

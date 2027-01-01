@@ -585,6 +585,18 @@ impl LoopStore {
                 .collect();
             safety.sort_by_key(|record| std::cmp::Reverse(record.id));
             let current = self.read_working(path).ok();
+            // A new file can have the name that another one had before. It must
+            // not turn into that other file.
+            let own: HashSet<i64> = self
+                .index
+                .prepare(
+                    "SELECT id FROM loops WHERE worktree=?1 AND path=?2 AND kind='safety'",
+                )?
+                .query_map([self.repo.worktree.as_str(), path], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            if !own.is_empty() || current.as_ref().is_some_and(|current| !current.deleted) {
+                safety.retain(|record| own.contains(&record.id));
+            }
             let differs = |record: &Loop| {
                 current.as_ref().is_none_or(|current| {
                     record.deleted != current.deleted

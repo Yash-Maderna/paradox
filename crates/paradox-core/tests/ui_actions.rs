@@ -921,3 +921,33 @@ fn discarding_also_takes_back_a_changed_executable_bit() {
     });
     assert!(f.git(&["status", "--porcelain"]).is_empty());
 }
+
+#[test]
+fn discarding_brings_back_a_file_that_became_a_folder() {
+    let f = Fixture::new();
+    f.initial();
+    fs::remove_file(f.0.path().join("a.ts")).unwrap();
+    fs::create_dir_all(f.0.path().join("a.ts/deep")).unwrap();
+    f.write("a.ts/deep/new", b"my only copy\n");
+    f.run(Action::Discard {
+        paths: vec!["a.ts".into()],
+    });
+    assert_eq!(fs::read(f.0.path().join("a.ts")).unwrap(), b"base\n");
+    assert!(kept_anywhere(&f, "a.ts/deep/new", b"my only copy\n"));
+}
+
+#[test]
+fn discarding_a_staged_file_leaves_an_unnamed_file_alone() {
+    let f = Fixture::new();
+    f.initial();
+    fs::create_dir(f.0.path().join("d")).unwrap();
+    f.write("d/x", b"x\n");
+    f.git(&["add", "d/x"]);
+    fs::remove_dir_all(f.0.path().join("d")).unwrap();
+    f.write("d", b"mine\n");
+    f.run(Action::Discard {
+        paths: vec!["d/x".into()],
+    });
+    assert_eq!(fs::read(f.0.path().join("d")).unwrap(), b"mine\n");
+    assert_eq!(f.git(&["ls-files"]).trim(), "a.ts");
+}

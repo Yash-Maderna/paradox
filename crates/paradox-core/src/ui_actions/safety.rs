@@ -707,14 +707,51 @@ pub(super) fn discard(repo: &Repo, paths: &[String]) -> Result<Vec<crate::commit
             paths: paths.to_vec(),
         },
     )?;
+    let asked = |path: &str| {
+        paths.iter().any(|asked| {
+            let asked = asked.trim_end_matches('/');
+            asked.is_empty()
+                || asked == "."
+                || path == asked
+                || path
+                    .strip_prefix(asked)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    };
+    let mut removed = Vec::new();
+    let mut restored = Vec::new();
     for path in expanded {
-        let target = head.as_ref().map(|head| format!("{head}:{path}"));
-        let exists = if let Some(target) = &target {
-            git.run(&["cat-file", "-e", target], None)?.status.success()
-        } else {
-            false
+        let kind = match &head {
+            Some(head) => {
+                let found = git.run(&["cat-file", "-t", &format!("{head}:{path}")], None)?;
+                text(&found.stdout).trim().to_owned()
+            }
+            None => String::new(),
         };
+        match kind.as_str() {
+            // A file stands where the last commit has a folder. It goes when
+            // something from that folder comes back.
+            "tree" => removed.push((path, true)),
+            "" if asked(&path) => removed.push((path, false)),
+            "" => {}
+            _ => restored.push(path),
+        }
+    }
+    let inside = |path: &str, folder: &str| {
+        path.strip_prefix(folder)
+            .is_some_and(|rest| rest.starts_with('/'))
+    };
+    removed.retain(|(path, folder)| {
+        !folder || asked(path) || restored.iter().any(|back| inside(back, path))
+    });
+    // First make room, then bring back.
+    let steps = removed
+        .into_iter()
+        .map(|(path, _)| (path, false))
+        .chain(restored.into_iter().map(|path| (path, true)));
+    for (path, exists) in steps {
         if exists {
+            remove_empty_folders(&repo.root.join(&path));
             let version = store.head_version(&path)?;
             // The dialog said that no copy of such a file can be kept.
             let limit = store.config.size_limit_bytes;
@@ -742,20 +779,24 @@ pub(super) fn discard(repo: &Repo, paths: &[String]) -> Result<Vec<crate::commit
         } else {
             write_result(&mut store, &path, None)?;
             git.checked(
-                &[
-                    "--literal-pathspecs",
-                    "rm",
-                    "--cached",
-                    "-f",
-                    "--ignore-unmatch",
-                    "--",
-                    &path,
-                ],
+                &["update-index", "--force-remove", "--", &path],
                 None,
             )?;
         }
     }
     Ok(git.commands)
+}
+/// Takes away a folder that holds nothing but empty folders. Files stop it.
+fn remove_empty_folders(folder: &std::path::Path) {
+    if !fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    if let Ok(entries) = fs::read_dir(folder) {
+        for entry in entries.flatten() {
+            remove_empty_folders(&entry.path());
+        }
+    }
+    let _ = fs::remove_dir(folder);
 }
 /// Going back keeps a file's permissions. Discarding also undoes a changed
 /// executable bit, the only permission that Git knows.
@@ -822,7 +863,12 @@ pub(super) fn write_result(store: &mut LoopStore, path: &str, bytes: Option<&[u8
                 #[cfg(unix)]
                 fs::File::open(target.parent().context("missing parent")?)?.sync_all()?;
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            // Also when a file stands where its folder was.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
             Err(error) => return Err(error.into()),
         };
         store.index.execute(
