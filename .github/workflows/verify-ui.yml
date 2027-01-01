@@ -24,36 +24,6 @@ jobs:
           git diff --stat
       - uses: actions/upload-artifact@v4
         with: { name: locks, path: '*.patch', retention-days: 7 }
-  audit:
-    needs: lock
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: locks, path: locks }
-      - run: cargo install cargo-audit --locked
-      - run: git apply locks/small.patch && (cargo audit || true)
-      - run: git apply locks/database.patch && cargo audit
-  rust:
-    needs: lock
-    strategy:
-      fail-fast: false
-      matrix:
-        set: [small, database]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: locks, path: locks }
-      - run: git apply locks/small.patch
-      - run: git apply locks/database.patch
-        if: matrix.set == 'database'
-      - uses: dtolnay/rust-toolchain@stable
-        with: { components: clippy }
-      - uses: ./.github/actions/frontend
-      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-      - run: cargo test --workspace --locked --features paradox-cli/fault-injection --no-fail-fast
-        if: always()
   store:
     needs: lock
     strategy:

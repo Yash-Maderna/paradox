@@ -56,20 +56,23 @@ class Check:
         self.must(program, 'loop', path)
         self.confirmed.add(self.serial)
 
-    def kill_while_saving(self, program, times, usual):
-        killed = interrupted = 0
-        for _ in range(times):
+    def kill_while_saving(self, program, wanted, usual):
+        """Kill saves until enough of them died half way; aim again each time."""
+        killed = tried = 0
+        while killed < wanted:
+            tried += 1
+            assert tried <= wanted * 12, f'only {killed} of {tried} kills landed during a save'
             path = self.write()
             child = subprocess.Popen([program, 'loop', path], cwd=self.root, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             time.sleep(random.uniform(0.2, 1.0) * usual)
             child.kill()
             if child.wait() == 0:
                 self.confirmed.add(self.serial)
+                usual *= 0.93
             else:
                 killed += 1
-            wal = self.root / '.git/paradox/index.sqlite3-wal'
-            interrupted += wal.exists() and wal.stat().st_size > 0
-        return killed, interrupted
+                usual *= 1.03
+        return f'{killed} of {tried} kills landed during a save'
 
     def crash(self, program, point):
         """Die at an exact step of a save and say what is left in the log file."""
@@ -140,14 +143,11 @@ def main():
         check.must('git', 'add', '.')
         for _ in range(16):
             check.save(old)
-        killed, _ = check.kill_while_saving(old, 30, check.usual(old))
-        print(f'old program: {killed} of 30 kills landed during a save', flush=True)
+        print('old program:', check.kill_while_saving(old, 20, check.usual(old)), flush=True)
         # Hand over with the last save still only in the unfinished log file.
         print(f'old program: {check.crashes(old, 4)} times left an unfinished log', flush=True)
         check.verify(new, 'old versions in the new program')
-        killed, _ = check.kill_while_saving(new, 60, check.usual(new))
-        print(f'new program: {killed} of 60 kills landed during a save', flush=True)
-        assert killed >= 30, 'too few kills landed during a save to mean anything'
+        print('new program:', check.kill_while_saving(new, 45, check.usual(new)), flush=True)
         print(f'new program: {check.crashes(new, 8)} times left an unfinished log', flush=True)
         check.verify(new, 'after killing the new program')
         check.crashes(new, 1)
