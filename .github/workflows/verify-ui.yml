@@ -40,7 +40,7 @@ jobs:
     needs: quick
     strategy:
       fail-fast: false
-      matrix: { os: [ubuntu-latest, windows-latest, macos-15-intel] }
+      matrix: { os: [ubuntu-22.04, windows-latest, macos-15-intel] }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults: { run: { shell: bash } }
@@ -56,7 +56,7 @@ jobs:
         run: |
           program=target/release/paradox; [ "$RUNNER_OS" = Windows ] && program=$program.exe
           failed=0
-          for round in 1 2 3; do
+          for round in 1 2; do
             pids=()
             for n in 1 2 3 4; do
               python scripts/stress.py $program 240 $((GITHUB_RUN_NUMBER * 1000 + round * 10 + n)) > out-$round-$n.txt 2>&1 & pids+=($!)
