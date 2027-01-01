@@ -574,6 +574,21 @@ impl Coverage {
         Ok(())
     }
 
+    /// The name of a watched folder that directly holds tracked files. Our own
+    /// folder inside .git is none, or looking would never end.
+    fn watched_folder(&self, path: &Path) -> Option<String> {
+        if !self.watched.contains(path) {
+            return None;
+        }
+        let name = path.strip_prefix(&self.root).ok()?.to_str()?;
+        let name = name.replace('\\', "/");
+        let start = if name.is_empty() { 0 } else { name.len() + 1 };
+        self.files
+            .inside(&name)
+            .any(|file| !file[start..].contains('/'))
+            .then_some(name)
+    }
+
     fn relative(&self, path: &Path) -> Option<String> {
         // Resolve directory aliases, never a final symlink saved by an editor.
         let parent = normalized(path.parent()?);
@@ -748,6 +763,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
     let mut touched: HashSet<String> = HashSet::new();
     let mut touched_at: Option<(Instant, Instant)> = None;
     let mut look_at_all = false;
+    let mut gather_until: Option<Instant> = None;
     coverage.interrupted = false;
     let result = (|| -> Result<()> {
         loop {
@@ -771,7 +787,39 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
             let look_due = touched_at.map(|(first, last)| {
                 (last + Duration::from_secs(1)).min(first + Duration::from_secs(8))
             });
-            if look_due.is_some_and(|due| stopping || clock >= due) {
+            // Something that never stops changing must not postpone every copy.
+            let file_due = |&(first, last): &(Instant, Instant)| {
+                (last + Duration::from_millis(300)).min(first + Duration::from_secs(5))
+            };
+            let batch_due = if pending.is_empty() {
+                None
+            } else if stopping {
+                Some(clock)
+            } else if bulk {
+                let first = pending.values().map(|times| times.0).min();
+                let latest = first.unwrap_or(last_change) + Duration::from_secs(8);
+                Some((last_change + Duration::from_secs(2)).min(latest))
+            } else {
+                pending.values().map(file_due).min()
+            }
+            .map(|due| retry_at.filter(|_| !stopping).map_or(due, |at| due.max(at)));
+            if stopping && pending.is_empty() && touched_at.is_none() {
+                break;
+            }
+            // First take in what has already arrived, or a burst would be handled
+            // piece by piece, with a full round of work for each.
+            let look_now = look_due.is_some_and(|due| stopping || clock >= due);
+            let save_now = batch_due.is_some_and(|due| clock >= due);
+            let waiting = if look_now || save_now {
+                let limit = *gather_until.get_or_insert(clock + Duration::from_secs(1));
+                (clock < limit).then(|| receiver.try_recv().ok()).flatten()
+            } else {
+                None
+            };
+            if waiting.is_none() {
+                gather_until = None;
+            }
+            if waiting.is_none() && look_now {
                 touched_at = None;
                 let names: Vec<_> = if std::mem::take(&mut look_at_all) {
                     touched.clear();
@@ -814,29 +862,10 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 }
                 continue;
             }
-            // Something that never stops changing must not postpone every copy.
-            let file_due = |&(first, last): &(Instant, Instant)| {
-                (last + Duration::from_millis(300)).min(first + Duration::from_secs(5))
-            };
-            let batch_due = if pending.is_empty() {
-                None
-            } else if stopping {
-                Some(clock)
-            } else if bulk {
-                let first = pending.values().map(|times| times.0).min();
-                let latest = first.unwrap_or(last_change) + Duration::from_secs(8);
-                Some((last_change + Duration::from_secs(2)).min(latest))
-            } else {
-                pending.values().map(file_due).min()
-            }
-            .map(|due| retry_at.filter(|_| !stopping).map_or(due, |at| due.max(at)));
-            if stopping && pending.is_empty() && touched_at.is_none() {
-                break;
-            }
             // Ordinary saves capture immediately after their own 300 ms
             // debounce. A later bulk threshold reclassifies only our proven
             // insertions, without delaying or merging ordinary settled saves.
-            if batch_due.is_some_and(|due| clock >= due) {
+            if waiting.is_none() && save_now {
                 let eligible: HashSet<_> = pending
                     .iter()
                     .filter(|(_, times)| bulk || stopping || clock >= file_due(times))
@@ -965,7 +994,11 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 .flatten();
             let deadline = batch_due.into_iter().chain(idle_due).chain(look_due).min();
             let timeout = deadline.map(|time| time.saturating_duration_since(clock));
-            match receive(&receiver, timeout)? {
+            let message = match waiting {
+                Some(message) => Some(message),
+                None => receive(&receiver, timeout)?,
+            };
+            match message {
                 Some(Message::Stop) => stopping = true,
                 Some(Message::Event(Err(error), _)) => {
                     log_at(&repo.store, &format!("watch native event: {error}"));
@@ -1025,12 +1058,22 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         {
                             again.push(folder);
                         }
+                        // Such as a folder that can be read again.
+                        if neighbours
+                            && let Some(folder) = coverage.watched_folder(&normalized_path)
+                        {
+                            let clock = Instant::now();
+                            touched.insert(folder);
+                            touched_at =
+                                Some((touched_at.map_or(clock, |(first, _)| first), clock));
+                        }
                         if let Some(name) = coverage.relative(path) {
                             let clock = event_time;
                             processed_time = processed_time.max(clock);
                             if neighbours {
                                 let folder = name.rsplit_once('/').map_or("", |(folder, _)| folder);
                                 touched.insert(folder.to_owned());
+                                let clock = Instant::now();
                                 touched_at =
                                     Some((touched_at.map_or(clock, |(first, _)| first), clock));
                             }
