@@ -76,6 +76,9 @@ struct WritingMarker {
     /// The half-written file beside the real one, if the program was killed.
     #[serde(default)]
     temp: String,
+    /// The safety copy made before, and what was put in its place.
+    #[serde(default)]
+    restored: Option<(i64, String)>,
 }
 
 pub fn absolute_time(ts: i64) -> String {
@@ -201,6 +204,7 @@ impl LoopStore {
             self.remove_leftover(&marker)?;
             if marker.deleted {
                 if !exists {
+                    self.note_restored(&marker.restored)?;
                     self.index.execute(
                         "DELETE FROM stat_cache WHERE worktree=?1 AND path=?2",
                         params![self.repo.worktree, marker.path],
@@ -230,6 +234,7 @@ impl LoopStore {
                     && size as u64 == state.1
                     && hash == marker.expected_hash
             }) {
+                self.note_restored(&marker.restored)?;
                 return Ok(());
             }
             let current = self.read_working(&marker.path)?;
@@ -241,6 +246,7 @@ impl LoopStore {
                     current.state.context("missing file state")?,
                     &marker.expected_hash,
                 )?;
+                self.note_restored(&marker.restored)?;
             }
             Ok(())
         })();
@@ -248,6 +254,16 @@ impl LoopStore {
         // wrongly suppress a later external edit back to the same bytes.
         self.remove_writing_marker()?;
         result
+    }
+
+    fn note_restored(&self, restored: &Option<(i64, String)>) -> Result<()> {
+        if let Some((id, version)) = restored {
+            self.index.execute(
+                "INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![format!("restored/{id}"), version],
+            )?;
+        }
+        Ok(())
     }
 
     fn remove_leftover(&self, marker: &WritingMarker) -> Result<()> {
@@ -311,7 +327,7 @@ impl LoopStore {
             return Ok(true);
         }
         if self.index.query_row(
-            "SELECT EXISTS(SELECT 1 FROM loops WHERE worktree=?1 AND path=?2)",
+            "SELECT EXISTS(SELECT 1 FROM loops WHERE worktree=?1 AND (path=?2 OR id IN (SELECT id FROM loop_names WHERE path=?2)))",
             params![self.repo.worktree, path],
             |row| row.get::<_, bool>(0),
         )? {
@@ -857,6 +873,7 @@ impl LoopStore {
         path: &str,
         hash: &str,
         deleted: bool,
+        restored: Option<(i64, String)>,
     ) -> Result<String> {
         let temp = format!(".pending-{}-{}", std::process::id(), now()?);
         let marker = toml::to_string(&WritingMarker {
@@ -867,6 +884,7 @@ impl LoopStore {
             deleted,
             started_ms: now()?,
             temp: temp.clone(),
+            restored,
         })?;
         ensure!(
             marker.len() <= 65536,
@@ -915,15 +933,15 @@ impl LoopStore {
         let result = (|| -> Result<Vec<(String, i64)>> {
             for plan in plans {
                 if let Some(id) = plan.version.id {
-                    let path: String = self
+                    let known: bool = self
                         .index
                         .query_row(
-                            "SELECT path FROM loops WHERE id=?1 AND worktree=?2",
-                            params![id, self.repo.worktree],
+                            "SELECT path=?3 OR id IN (SELECT id FROM loop_names WHERE path=?3) FROM loops WHERE id=?1 AND worktree=?2",
+                            params![id, self.repo.worktree, plan.path],
                             |row| row.get(0),
                         )
                         .context("target expired since preview; run the preview again")?;
-                    ensure!(path == plan.path, "version/path mismatch");
+                    ensure!(known, "version/path mismatch");
                     if self.temporary_pin(id)? {
                         protected.push(id);
                     }
@@ -968,7 +986,23 @@ impl LoopStore {
                     "file changed after its safety loop; rewind stopped"
                 );
                 let hash = blake3::hash(&target).to_hex().to_string();
-                let temp = self.writing_marker(&plan.path, &hash, plan.version.deleted)?;
+                let same = current.deleted == plan.version.deleted && *previous_hash == hash;
+                let restored = (!same).then(|| {
+                    let version = match (&plan.version.source, plan.version.id) {
+                        (_, Some(id)) => id.to_string(),
+                        (Source::Git(oid), _) => {
+                            format!("git {} {oid}", plan.version.mode.unwrap_or(0o644))
+                        }
+                        _ => "absent".to_owned(),
+                    };
+                    (*id, version)
+                });
+                let temp = self.writing_marker(
+                    &plan.path,
+                    &hash,
+                    plan.version.deleted,
+                    restored.clone(),
+                )?;
                 crate::fault("before_rewind_write");
                 let destination = self.repo.root.join(&plan.path);
                 let existed = self.valid_target(&plan.path)?;
@@ -1000,18 +1034,8 @@ impl LoopStore {
                         &hash,
                     )?;
                 }
+                self.note_restored(&restored)?;
                 self.remove_writing_marker()?;
-                let restored = match (&plan.version.source, plan.version.id) {
-                    (_, Some(id)) => id.to_string(),
-                    (Source::Git(oid), _) => {
-                        format!("git {} {oid}", plan.version.mode.unwrap_or(0o644))
-                    }
-                    _ => "absent".to_owned(),
-                };
-                self.index.execute(
-                    "INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    params![format!("restored/{id}"), restored],
-                )?;
                 completed.push((plan.path.clone(), *id));
             }
             Ok(completed)

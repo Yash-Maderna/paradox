@@ -1,5 +1,4 @@
 use anyhow::{Result, ensure};
-use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -45,81 +44,44 @@ impl Repo {
 }
 
 impl LoopStore {
-    fn other_names(&self, path: &str) -> Result<Vec<String>> {
-        let text: Option<String> = self
-            .index
-            .query_row(
-                "SELECT value FROM meta WHERE key=?1",
-                [format!("alias/{}/{path}", self.repo.worktree)],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(text
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default())
-    }
-
-    /// Remember the earlier names of a file whose copies moved along with it.
-    fn remember_name(&self, old: &str, new: &str) -> Result<()> {
-        let mut names = vec![old.to_owned()];
-        names.extend(self.other_names(old)?);
-        names.extend(self.other_names(new)?);
-        let mut seen = HashSet::from([new.to_owned()]);
-        names.retain(|name| seen.insert(name.clone()));
-        names.truncate(16);
-        let key = |path: &str| format!("alias/{}/{path}", self.repo.worktree);
-        self.index
-            .execute("DELETE FROM meta WHERE key=?1", [key(old)])?;
-        self.index.execute(
-            "INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            rusqlite::params![key(new), serde_json::to_string(&names)?],
-        )?;
-        Ok(())
-    }
-
     /// A rename that was undone, or that the current branch does not have: the
     /// copies belong to the name that exists now.
     fn follow_undone_renames(&self) -> Result<()> {
-        let prefix = format!("alias/{}/", self.repo.worktree);
-        let length = i64::try_from(prefix.len())?;
-        let current: Vec<String> = self
+        let pairs: Vec<(String, String)> = self
             .index
-            .prepare("SELECT substr(key,?1) FROM meta WHERE substr(key,1,?2)=?3")?
-            .query_map(rusqlite::params![length + 1, length, prefix], |row| {
-                row.get(0)
-            })?
+            .prepare(
+                "SELECT l.path,n.path FROM loops l JOIN loop_names n ON n.id=l.id WHERE l.worktree=?1 AND n.path<>l.path GROUP BY l.path,n.path ORDER BY MAX(n.at) DESC",
+            )?
+            .query_map([&self.repo.worktree], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        if current.is_empty() {
+        if pairs.is_empty() {
             return Ok(());
         }
-        let mut asked = current.clone();
-        for path in &current {
-            asked.extend(self.other_names(path)?);
-        }
-        let present = self.repo.tracked(&asked)?;
-        let mut back = Vec::new();
-        for path in &current {
-            let other = self
-                .other_names(path)?
-                .into_iter()
-                .find(|name| present.contains(name));
-            match (present.contains(path), other) {
-                (false, Some(other)) => back.push((path.clone(), other)),
-                // Both exist, so they are two different files from now on.
-                (true, Some(_)) => {
-                    self.index
-                        .execute("DELETE FROM meta WHERE key=?1", [format!("{prefix}{path}")])?;
-                }
-                _ => {}
-            }
-        }
-        self.apply_git_renames(&back)
+        let asked: HashSet<String> = pairs
+            .iter()
+            .flat_map(|(now, other)| [now.clone(), other.clone()])
+            .collect();
+        let present = self.repo.tracked(&asked.into_iter().collect::<Vec<_>>())?;
+        let back: Vec<_> = pairs
+            .into_iter()
+            .filter(|(now, other)| !present.contains(now) && present.contains(other))
+            .collect();
+        self.move_copies(&back, true)
     }
 
     fn apply_git_renames(&self, renames: &[(String, String)]) -> Result<()> {
+        self.move_copies(renames, false)
+    }
+
+    /// Every copy remembers the names it had, so it is found under all of them,
+    /// even if Git took two different files for a rename. Going `back`, a copy
+    /// returns only to a name it had; one made under the newer name follows.
+    fn move_copies(&self, renames: &[(String, String)], back: bool) -> Result<()> {
         if renames.is_empty() {
             return Ok(());
         }
+        // A new file under the old name has copies of its own.
+        let registered = self.repo.extra_tracked()?;
         self.index.execute_batch("BEGIN IMMEDIATE")?;
         let result = (|| -> Result<()> {
             for (old, new) in renames {
@@ -128,13 +90,31 @@ impl LoopStore {
                         && self.repo.relative(&self.repo.root.join(new))? == *new,
                     "invalid Git rename paths"
                 );
-                if self.denied(old) || self.denied(new) || old == new {
+                if self.denied(old)
+                    || self.denied(new)
+                    || old == new
+                    || !back && registered.contains(old)
+                {
                     continue;
                 }
-                self.remember_name(old, new)?;
+                let chosen = if back {
+                    " AND (id IN (SELECT id FROM loop_names WHERE path=?3) OR id NOT IN (SELECT id FROM loop_names))"
+                } else {
+                    " AND ?3<>''"
+                };
                 self.index.execute(
-                    "UPDATE loops SET path=?1 WHERE worktree=?2 AND path=?3",
-                    rusqlite::params![new, self.repo.worktree, old],
+                    &format!("INSERT OR REPLACE INTO loop_names SELECT path,id,?4 FROM loops WHERE worktree=?1 AND path=?2{chosen}"),
+                    rusqlite::params![self.repo.worktree, old, new, crate::store::now()?],
+                )?;
+                // Those copies now carry the old name too, so look for both.
+                let chosen = if back {
+                    " AND (id IN (SELECT id FROM loop_names WHERE path=?3) OR id NOT IN (SELECT id FROM loop_names WHERE path<>?2))"
+                } else {
+                    ""
+                };
+                self.index.execute(
+                    &format!("UPDATE loops SET path=?3 WHERE worktree=?1 AND path=?2{chosen}"),
+                    rusqlite::params![self.repo.worktree, old, new],
                 )?;
                 self.index.execute(
                     "DELETE FROM stat_cache WHERE worktree=?1 AND path IN (?2,?3)",

@@ -125,10 +125,15 @@ pub fn run(args: &[OsString], index: usize) -> i32 {
     }
 }
 
-fn print_loops(store: &LoopStore, path: &str) -> Result<()> {
-    println!("Loops for {path:?} (newest first)");
+/// The list can stand in a pager for hours. Nobody may have to wait for that, so
+/// the store is closed before anything is printed.
+fn print_loops(store: LoopStore, path: &str) -> Result<()> {
+    use std::fmt::Write;
+    let mut text = String::new();
+    writeln!(text, "Loops for {path:?} (newest first)")?;
     for record in store.loops(path)? {
-        println!(
+        writeln!(
+            text,
             "{}  {}  {}  {}{}{}  {}  head={}",
             record.id,
             absolute_time(record.ts),
@@ -142,18 +147,21 @@ fn print_loops(store: &LoopStore, path: &str) -> Result<()> {
             } else {
                 &record.head_sha[..record.head_sha.len().min(12)]
             }
-        );
+        )?;
     }
     let head = store.head_version(path)?;
     if store.repo.head.is_empty() {
-        println!("HEAD  no commit (file absent)");
+        writeln!(text, "HEAD  no commit (file absent)")?;
     } else {
-        println!(
+        writeln!(
+            text,
             "HEAD  {}  committed baseline{}",
             absolute_time(head.ts),
             if head.deleted { " (file absent)" } else { "" }
-        );
+        )?;
     }
+    drop(store);
+    print!("{text}");
     Ok(())
 }
 
@@ -196,14 +204,14 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
             // apply the invocation prefix a second time.
             let path = store.repo.relative(&store.repo.root.join(choice.0))?;
             fallback(&mut store);
-            print_loops(&store, &path)?;
+            print_loops(store, &path)?;
         }
         "loops" => {
             let options = FileArgs::try_parse_from(&args[index..])?;
             let mut store = open(args, index)?;
             let path = store.repo.relative(&options.file)?;
             fallback(&mut store);
-            print_loops(&store, &path)?;
+            print_loops(store, &path)?;
         }
         "compare" => {
             let options = CompareArgs::try_parse_from(&args[index..])?;
@@ -232,6 +240,7 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
                 }
                 _ => bail!("provide the first version before the second"),
             };
+            drop(store);
             print_diff(&diff);
         }
         "pin" | "unpin" => {
@@ -269,6 +278,9 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
                 let at = clock_time(&time)?;
                 let mut store = open(args, index)?;
                 let preview = store.preview_at(at)?;
+                // Do not hold the repository lock while printing or waiting for
+                // the user. Targets are validated again on confirmation.
+                drop(store);
                 println!(
                     "Dry run: {} file(s) to {}",
                     preview.plans.len(),
@@ -289,9 +301,6 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
                 for (path, reason) in &preview.skipped {
                     eprintln!("Skipped {path:?}: {}", printable(reason));
                 }
-                // Do not hold the repository lock while waiting for the user.
-                // Targets are validated again after reopening on confirmation.
-                drop(store);
                 if preview.plans.is_empty() {
                     return Ok(());
                 }
@@ -306,7 +315,9 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
                     );
                 }
                 let mut store = open(args, index)?;
-                for (path, id) in store.apply_rewinds(&preview.plans)? {
+                let done = store.apply_rewinds(&preview.plans)?;
+                drop(store);
+                for (path, id) in done {
                     println!("Rewound {path:?}; undo uses safety loop {id}");
                 }
             } else {

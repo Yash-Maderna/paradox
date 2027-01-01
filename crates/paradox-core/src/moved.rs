@@ -23,6 +23,31 @@ pub(crate) fn adopt(store: &LoopStore) -> Result<()> {
             row.get(0)
         })
         .optional()?;
+    // Git reuses the folder of a removed worktree for a new one with the same
+    // name. It deletes our note in there first, so a new one has none.
+    let note = (!place.is_empty()).then(|| repo.git_dir.join("paradox-place"));
+    let here = repo.root.to_string_lossy().into_owned();
+    let mut previous = previous;
+    if let Some(note) = &note {
+        crate::blob::reject_link(note)?;
+        match fs::read_to_string(note) {
+            // A copied worktree. The original still works with its own copies.
+            Ok(old)
+                if old != here
+                    && std::path::Path::new(&old).join(".git").exists()
+                    && previous.as_deref() != Some(repo.worktree.as_str()) =>
+            {
+                return Ok(());
+            }
+            Ok(old) if old == here => {}
+            known => {
+                if known.is_err() && previous.as_deref() != Some(repo.worktree.as_str()) {
+                    previous = None;
+                }
+                fs::write(note, &here)?;
+            }
+        }
+    }
     if previous.as_deref() == Some(repo.worktree.as_str()) {
         return Ok(());
     }
@@ -37,6 +62,15 @@ pub(crate) fn adopt(store: &LoopStore) -> Result<()> {
             {
                 atomic_write(&path, text.replace(old.as_str(), &repo.worktree).as_bytes())?;
             }
+        }
+        // A rewind that was interrupted before the move.
+        let writing = |id: &str| repo.store.join(format!("writing-{id}.toml"));
+        if let Ok(text) = fs::read_to_string(writing(old)) {
+            atomic_write(
+                &writing(&repo.worktree),
+                text.replace(old.as_str(), &repo.worktree).as_bytes(),
+            )?;
+            fs::remove_file(writing(old))?;
         }
         let setup = |id: &str| repo.store.join(format!("setup-{id}.json"));
         if setup(old).is_file() && !setup(&repo.worktree).exists() {
@@ -62,12 +96,6 @@ pub(crate) fn adopt(store: &LoopStore) -> Result<()> {
                     params![format!("rename_index/{id}"), format!("tracked_scan/{id}")],
                 )?;
             }
-        }
-        if let Some(old) = &previous {
-            store.index.execute(
-                "UPDATE OR REPLACE meta SET key='alias/'||?1||substr(key,?3) WHERE substr(key,1,?3-1)='alias/'||?2",
-                params![repo.worktree, old, i64::try_from(7 + old.len())?],
-            )?;
         }
         store.index.execute(
             "INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
