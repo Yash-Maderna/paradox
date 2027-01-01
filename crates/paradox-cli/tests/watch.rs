@@ -821,6 +821,8 @@ fn linux_limit_warns_exact_missing_coverage_and_keeps_covered_files_live() {
         warning.contains(&root.join("z").display().to_string()),
         "{warning}"
     );
+    // The one look at the start sees every file, watched or not.
+    std::thread::sleep(Duration::from_secs(3));
     fs::write(root.join("a/x.ts"), "//> covered despite limit\nchanged\n").unwrap();
     fs::write(root.join("z/x.ts"), "//> not covered\nchanged\n").unwrap();
     wait_for(|| count(root) == 1);

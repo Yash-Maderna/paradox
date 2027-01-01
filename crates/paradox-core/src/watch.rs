@@ -644,7 +644,8 @@ impl Coverage {
                 .then(|| found.to_owned());
         }
         let depth = name.split('/').count();
-        (loose.key(found).starts_with(&key) && same_place(&self.root, name, found)).then(|| found.split('/').take(depth).collect::<Vec<_>>().join("/"))
+        (loose.key(found).starts_with(&key) && same_place(&self.root, name, found))
+            .then(|| found.split('/').take(depth).collect::<Vec<_>>().join("/"))
     }
 
     /// A folder got a name that differs only in upper and lower case. Its watch

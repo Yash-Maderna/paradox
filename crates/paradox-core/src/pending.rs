@@ -88,7 +88,8 @@ fn drain(store: &mut LoopStore) -> Result<bool> {
         return Ok(false);
     }
     let pending = store.repo.store.join("pending");
-    let mut groups = std::collections::BTreeMap::<(PathBuf, PathBuf, u32), (Vec<PathBuf>, Option<i64>)>::new();
+    let mut groups =
+        std::collections::BTreeMap::<(PathBuf, PathBuf, u32), (Vec<PathBuf>, Option<i64>)>::new();
     let mut claimed = Vec::new();
     for entry in fs::read_dir(&pending)? {
         let entry = entry?;
@@ -116,7 +117,7 @@ fn drain(store: &mut LoopStore) -> Result<bool> {
                 let (files, since) = groups
                     .entry((marker.root, marker.git_dir, marker.tries))
                     .or_default();
-                *since = since.into_iter().chain(marker.since).min();
+                *since = (*since).into_iter().chain(marker.since).min();
                 // Empty means a requested tracked-set scan; never narrow it later.
                 if marker.files.is_empty() {
                     files.clear();

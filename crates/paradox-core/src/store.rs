@@ -214,7 +214,9 @@ impl LoopStore {
         let existing = match fs::metadata(&index_path) {
             Ok(meta) => meta.len() > 0,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => return Err(error).context("could not look at the list of saved versions"),
+            Err(error) => {
+                return Err(error).context("could not look at the list of saved versions");
+            }
         };
         if !existing {
             keep_orphans(&repo.store)?;
@@ -548,7 +550,7 @@ impl LoopStore {
                 (None, None) => {}
                 (None, Some(_)) => changed.push(path.clone()),
                 (Some(meta), Some(seen)) if (seen.0, seen.1) == stamp(&meta)? => {}
-                (Some(meta), Some(seen)) if !seen.2.is_empty() => {
+                (Some(_), Some(seen)) if !seen.2.is_empty() => {
                     changed.push(path.clone());
                 }
                 // An empty hash means: as in Git when last seen.
