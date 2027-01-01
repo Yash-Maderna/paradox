@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 program, seconds = os.path.abspath(sys.argv[1]), float(sys.argv[2])
@@ -138,8 +139,8 @@ def step(p):
     shown = './' + name if name.startswith('-') else name
     before, index = p.everything(), None
     action = rng.choices(['edit', 'loop', 'rewind', 'undo', 'killed', 'commit', 'pcommit', 'switch', 'delete',
-                          'stage', 'stash', 'gc', 'compare', 'head'],
-                         [10, 12, 9, 6, 5, 2, 3, 2, 1, 3, 1, 1, 2, 2])[0]
+                          'stage', 'stash', 'gc', 'compare', 'head', 'race', 'move', 'rename'],
+                         [10, 12, 9, 6, 5, 2, 3, 2, 1, 3, 1, 1, 2, 2, 4, 1, 2])[0]
     log.append(f'-- {action} {name}')
     if action == 'edit':
         p.write(name, p.content())
@@ -170,6 +171,40 @@ def step(p):
         if now != before[name] and before[name] is not None:
             assert restore_any(p, shown, name, before[name]), 'contents before a killed rewind are gone'
         before[name] = p.read(name)
+    elif action == 'race' and p.saved[name] and kept(before[name]):
+        # An editor saves at the very moment an older version is put back.
+        target = rng.choice(list(p.saved[name]))
+        mine = b'saved meanwhile %d\n' % rng.randrange(1 << 60)
+        beside, wait = p.root.parent / 'editor-save', rng.random() * .12
+
+        def editor():
+            time.sleep(wait)
+            beside.write_bytes(mine)
+            for _ in range(500):
+                try:
+                    return os.replace(beside, p.path(name))
+                except OSError:
+                    time.sleep(.005)
+        thread = threading.Thread(target=editor)
+        p.path(name).parent.mkdir(parents=True, exist_ok=True)
+        thread.start()
+        p.paradox('rewind', shown, str(target), ok=(0, 1))
+        thread.join()
+        if p.read(name) != mine:
+            lost = not restore_any(p, shown, name, mine)
+            # Windows cannot swap two files in one step; a tiny gap stays there.
+            assert not lost or os.name == 'nt', 'a save made while going back was lost'
+            if lost:
+                print('windows gap hit')
+        before[name] = p.read(name)
+    elif action == 'move':
+        p.root = p.root.rename(p.root.with_name('moved-%d' % rng.randrange(1 << 30)))
+    elif action == 'rename':
+        if p.git('ls-files', '--', ':(literal)' + name).strip() and before[name] is not None:
+            p.git('mv', '--', name, 'other-name.ts')
+            p.paradox('loop')
+            p.git('mv', '--', 'other-name.ts', name)
+            p.paradox('loop')
     elif action == 'commit':
         p.git('commit', '-qam', 'work', ok=(0, 1))
     elif action == 'pcommit':
@@ -255,6 +290,8 @@ def final(p):
             p.paradox('rewind', shown, str(number))
             assert p.read(name) == data, f'at the end loop {number} of {name} is different'
             checked += 1
+    left = [str(path) for path in p.root.rglob('.pending-*') if '.git' not in path.parts]
+    assert not left, f'half-written files stay in the project: {left}'
     p.git('fsck', '--strict')
     database = sqlite3.connect(p.root / '.git/paradox/index.sqlite3')
     assert database.execute('PRAGMA integrity_check').fetchone() == ('ok',)
