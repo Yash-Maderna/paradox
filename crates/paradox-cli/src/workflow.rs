@@ -12,7 +12,7 @@ fn open_soon(repo: Repo) -> Result<LoopStore> {
 fn capture(repo: Repo) {
     let log = repo.store.clone();
     if let Err(error) = open_soon(repo).and_then(|mut s| s.capture(&[]).map(|_| ())) {
-        paradox_core::store::log_at(&log, &format!("fallback scan: {error:#}"));
+        paradox_core::store::tell_unkept(&log, &error);
     }
 }
 fn purge(globals: &[OsString]) {

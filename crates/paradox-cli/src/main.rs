@@ -100,6 +100,15 @@ fn capture(args: &[OsString], index: usize) {
             for note in store.not_kept(&options.files, &report)? {
                 eprintln!("paradox loop: {note}");
             }
+            let named = options.files.iter().all(|file| {
+                let repo = &store.repo;
+                !repo.root.join(&repo.prefix).join(file).is_dir()
+            });
+            if options.files.is_empty() || !named {
+                for gap in store.gaps(Some(&report.left))? {
+                    eprintln!("paradox loop: {gap}");
+                }
+            }
         }
         if options.gc {
             store.purge()?;

@@ -466,10 +466,67 @@ impl Repo {
             .unwrap_or(path))
     }
 
-    /// Files whose changes Git was told not to look for.
+    /// Projects inside this one that Git only points to, and how many tracked
+    /// files have names that cannot be read as text.
+    pub(crate) fn inner_projects(&self) -> Result<(Vec<String>, usize)> {
+        let output = self.git(&["ls-files", "--cached", "--stage", "-z"])?;
+        let mut inner = Vec::new();
+        let mut unreadable = 0;
+        for line in output.stdout.split(|byte| *byte == 0) {
+            match std::str::from_utf8(line) {
+                Err(_) => unreadable += 1,
+                Ok(line) if line.starts_with("160000 ") => {
+                    inner.extend(line.split_once('\t').map(|(_, path)| path.to_owned()));
+                }
+                Ok(_) => {}
+            }
+        }
+        Ok((inner, unreadable))
+    }
+
+    /// Files that go through a program of the owner on their way into Git. It
+    /// can take changes out, and Git then calls the file unchanged.
+    fn filtered(&self) -> Result<Vec<String>> {
+        let output = self
+            .background(&[
+                "config",
+                "--name-only",
+                "--get-regexp",
+                r"^filter\..*\.(clean|process)$",
+            ])
+            .output()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let names: BTreeSet<_> = text
+            .lines()
+            .filter_map(|line| Some(line.strip_prefix("filter.")?.rsplit_once('.')?.0))
+            // These two keep everything.
+            .filter(|name| !matches!(*name, "lfs" | "git-crypt"))
+            .filter(|name| {
+                name.bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+            })
+            .map(|name| format!(":(attr:filter={name})"))
+            .collect();
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut args = vec!["ls-files", "--cached", "-z", "--"];
+        args.extend(names.iter().map(String::as_str));
+        Ok(self
+            .git(&args)?
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter_map(|path| std::str::from_utf8(path).ok())
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// Files whose changes Git does not tell.
     pub(crate) fn hidden(&self) -> Result<Vec<String>> {
         let output = self.git(&["ls-files", "--cached", "-v", "-z"])?;
-        Ok(output
+        let mut hidden = self.filtered()?;
+        hidden.extend(output
             .stdout
             .split(|byte| *byte == 0)
             .filter(|line| {
@@ -477,8 +534,8 @@ impl Repo {
                     .is_some_and(|mark| mark.is_ascii_lowercase() || *mark == b'S')
             })
             .filter_map(|line| std::str::from_utf8(line.get(2..)?).ok())
-            .map(str::to_owned)
-            .collect())
+            .map(str::to_owned));
+        Ok(hidden)
     }
 
     /// Root-relative tracked candidates, without discovering untracked files.
