@@ -477,7 +477,10 @@ fn a_file_that_never_rests_does_not_stop_other_saves_after_a_bulk_change() {
         line += 1;
         fs::write(root.join("src/1.ts"), format!("log line {line}\n")).unwrap();
         std::thread::sleep(Duration::from_millis(300));
-        assert!(begun.elapsed() < Duration::from_secs(40), "nothing was kept");
+        assert!(
+            begun.elapsed() < Duration::from_secs(40),
+            "nothing was kept"
+        );
     }
     watch.stop();
 }

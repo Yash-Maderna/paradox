@@ -338,7 +338,10 @@ fn saving_a_named_file_says_so_when_there_is_no_copy() {
         // Editors call this too, so it never fails them.
         assert!(output.status.success());
         let text = String::from_utf8_lossy(&output.stderr);
-        assert!(text.contains("was not saved") && text.contains(reason), "{text}");
+        assert!(
+            text.contains("was not saved") && text.contains(reason),
+            "{text}"
+        );
     }
     ok(px(root, &["track", "new.ts"]));
     let output = px(root, &["loop", "new.ts"]);

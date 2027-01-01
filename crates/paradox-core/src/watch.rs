@@ -449,10 +449,7 @@ impl Coverage {
             .filter_map(|folder| self.directory(folder))
             .collect();
         for folder in wanted {
-            if watcher
-                .watch(&folder, RecursiveMode::NonRecursive)
-                .is_ok()
-            {
+            if watcher.watch(&folder, RecursiveMode::NonRecursive).is_ok() {
                 self.watched.insert(folder);
             }
         }
@@ -686,12 +683,12 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 // Saves kept before the burst are relabelled but never removed:
                 // they can be the only copy of what somebody just wrote.
                 let promoted: Vec<_> = owned_recent
-                        .drain(..)
-                        .filter(|(_, _, event)| {
-                            threshold.saturating_duration_since(*event) <= Duration::from_secs(2)
-                        })
-                        .map(|(id, path, _)| (id, path))
-                        .collect();
+                    .drain(..)
+                    .filter(|(_, _, event)| {
+                        threshold.saturating_duration_since(*event) <= Duration::from_secs(2)
+                    })
+                    .map(|(id, path, _)| (id, path))
+                    .collect();
                 if let Err(error) = LoopStore::open(repo.clone())
                     .and_then(|mut store| store.classify_watch_bulk(&promoted, false))
                 {
@@ -754,18 +751,18 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         .and_then(LoopStore::open)
                         .and_then(|mut store| store.capture_watch(group, bulk));
                     match result {
-                    Ok(capture) => {
-                        state.loops_created += capture.report.saved as u64;
-                        if bulk {
-                            bulk_owned.extend(capture.created);
-                        } else {
-                            owned_recent.extend(capture.created.into_iter().filter_map(
-                                |(id, path)| {
-                                    pending.get(&path).map(|times| (id, path.clone(), times.1))
-                                },
-                            ));
+                        Ok(capture) => {
+                            state.loops_created += capture.report.saved as u64;
+                            if bulk {
+                                bulk_owned.extend(capture.created);
+                            } else {
+                                owned_recent.extend(capture.created.into_iter().filter_map(
+                                    |(id, path)| {
+                                        pending.get(&path).map(|times| (id, path.clone(), times.1))
+                                    },
+                                ));
+                            }
                         }
-                    }
                         Err(error) => {
                             log_at(&repo.store, &format!("watch capture: {error:#}"));
                             failed = true;

@@ -418,9 +418,9 @@ impl LoopStore {
             .to_rfc3339();
         let before = format!("--before={time}");
         // What this branch held then, not what a later merged branch held.
-        let output =
-            self.repo
-                .git(&["rev-list", "-1", "--first-parent", &before, "HEAD", "--"])?;
+        let output = self
+            .repo
+            .git(&["rev-list", "-1", "--first-parent", &before, "HEAD", "--"])?;
         let commit = std::str::from_utf8(&output.stdout)?.trim();
         if commit.is_empty() {
             return Ok(None);
@@ -529,7 +529,9 @@ impl LoopStore {
                 mode: mode.parse().ok(),
             });
         }
-        let id = restored.parse::<i64>().context("invalid restored version")?;
+        let id = restored
+            .parse::<i64>()
+            .context("invalid restored version")?;
         self.loops(path)?
             .into_iter()
             .find(|record| record.id == id)
@@ -688,12 +690,9 @@ impl LoopStore {
                     "Git version exceeds the loop size limit"
                 );
                 // The form Git itself would check out: line endings and filters.
-                let output = self.repo.git(&[
-                    "cat-file",
-                    "--filters",
-                    &format!("--path={path}"),
-                    oid,
-                ])?;
+                let output =
+                    self.repo
+                        .git(&["cat-file", "--filters", &format!("--path={path}"), oid])?;
                 ensure!(
                     output.stdout.len() as u64 <= self.config.size_limit_bytes,
                     "Git version exceeds the loop size limit"
