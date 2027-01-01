@@ -128,7 +128,30 @@ pub fn init(args: &[OsString], index: usize) -> Result<i32> {
     ensure!(guide.is_none(), "--guide-path requires --print-agent-rule");
     let mut globals = args[..index].to_vec();
     let there = Repo::discover(&globals);
-    if rest.is_empty()
+    // git init's optional directory is the last non-option after value flags.
+    let mut target = None;
+    let mut skip = false;
+    for arg in &rest {
+        if skip {
+            skip = false;
+            continue;
+        }
+        let text = arg.to_string_lossy();
+        if matches!(
+            text.as_ref(),
+            "--template"
+                | "--initial-branch"
+                | "-b"
+                | "--object-format"
+                | "--ref-format"
+                | "--separate-git-dir"
+        ) {
+            skip = true;
+        } else if !text.starts_with('-') {
+            target = Some(arg.clone());
+        }
+    }
+    if target.as_ref().is_none_or(|target| target == ".")
         && let Err(error) = there
     {
         // A project that Git refuses or cannot read must not get a second one
@@ -175,29 +198,6 @@ pub fn init(args: &[OsString], index: usize) -> Result<i32> {
         let status = paradox_core::git::command(&command).status()?;
         if !status.success() {
             return Ok(status.code().unwrap_or(1));
-        }
-        // git init's optional directory is the last non-option after value flags.
-        let mut target = None;
-        let mut skip = false;
-        for arg in &rest {
-            if skip {
-                skip = false;
-                continue;
-            }
-            let text = arg.to_string_lossy();
-            if matches!(
-                text.as_ref(),
-                "--template"
-                    | "--initial-branch"
-                    | "-b"
-                    | "--object-format"
-                    | "--ref-format"
-                    | "--separate-git-dir"
-            ) {
-                skip = true;
-            } else if !text.starts_with('-') {
-                target = Some(arg.clone());
-            }
         }
         if let Some(target) = target {
             globals.extend([OsString::from("-C"), target]);

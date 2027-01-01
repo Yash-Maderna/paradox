@@ -31,7 +31,7 @@ impl CommandRecord {
         let mut lines = Vec::new();
         let mut belongs = false;
         for line in self.stderr.lines() {
-            belongs = ["error:", "fatal:", "paradox:"]
+            belongs = ["error:", "fatal:", "paradox: commit stopped:", " ! ["]
                 .iter()
                 .any(|start| line.starts_with(start))
                 || belongs && line.starts_with(['\t', ' ']);
@@ -175,7 +175,9 @@ impl StagedSelection {
                 .open(&lock_path)
             {
                 Err(error)
-                    if error.kind() == std::io::ErrorKind::AlreadyExists
+                    if (error.kind() == std::io::ErrorKind::AlreadyExists
+                        // Windows, while the lock is just being removed.
+                        || cfg!(windows) && error.kind() == std::io::ErrorKind::PermissionDenied)
                         && started.elapsed().as_secs() < 5 =>
                 {
                     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -361,10 +363,15 @@ pub fn execute_commit(
     // Git can also be stopped after it made the commit, in a hook after it.
     // What was staged then belongs to the commit and must not come back.
     let committed = selection.is_some()
-        && repo
-            .clone()
-            .refreshed_head()
-            .is_ok_and(|now| now.head != repo.head);
+        && match settled(|| repo.clone().refreshed_head()) {
+            Ok(now) => now.head != repo.head,
+            Err(error) => {
+                eprintln!(
+                    "paradox: could not see whether the commit was made, so what is staged stays: {error:#}"
+                );
+                true
+            }
+        };
     if !committed
         && (preview || !record.as_ref().is_ok_and(|record| record.exit_code == 0))
         && let Some(selection) = &selection
@@ -372,7 +379,8 @@ pub fn execute_commit(
         // While the editor was open the person may have staged something in
         // another window. Taking our staging back would take theirs along.
         let theirs = match fs::read(&before_editor) {
-            Ok(before) => repo.git(&["ls-files", "--stage", "-z"])?.stdout != before,
+            Ok(before) => settled(|| repo.git(&["ls-files", "--stage", "-z"]))
+                .is_ok_and(|now| now.stdout != before),
             Err(_) => false,
         };
         if theirs {
@@ -397,6 +405,17 @@ pub fn execute_commit(
         crate::store::log_at(&log, &format!("post-commit purge: {error:#}"));
     }
     Ok(CommitOutcome { code, commands })
+}
+
+/// A second Ctrl+C stops the Git that is asked here too. Ask again then.
+fn settled<T>(ask: impl Fn() -> Result<T>) -> Result<T> {
+    for _ in 0..3 {
+        if let Ok(answer) = ask() {
+            return Ok(answer);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    ask()
 }
 
 /// Let the last hook before the editor write down what is staged. Git may use
@@ -1228,6 +1247,10 @@ mod reason {
         assert_eq!(
             says("CONFLICT in a.ts\nAutomatic merge failed; fix conflicts\n", ""),
             "Automatic merge failed; fix conflicts"
+        );
+        assert_eq!(
+            says("", "paradox: left your private note out of the commit: a.ts\nToo short.\n"),
+            "Too short."
         );
         assert_eq!(says("", ""), "Git stopped with code 2");
     }

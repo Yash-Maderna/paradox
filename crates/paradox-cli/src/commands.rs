@@ -401,8 +401,17 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
                     .version
                     .context("which version? Use a number from `paradox loops`, a time ago such as 10m, HEAD or undo")?;
                 let mut store = open(args, index)?;
+                let full = store.repo.root.join(store.repo.relative(&file)?);
+                let before = std::fs::read(&full).ok();
                 store.rewind_file(&file, &version)?;
-                println!("Rewound {file:?}. To undo: paradox rewind {file:?} undo");
+                if std::fs::read(&full).ok() == before {
+                    println!("{file:?} already was like that; nothing changed");
+                } else {
+                    println!(
+                        "Rewound {file:?}. To undo: paradox rewind {} undo",
+                        paradox_core::setup::typed(&file.to_string_lossy())
+                    );
+                }
             }
         }
         _ => bail!("command is not available"),

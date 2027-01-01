@@ -80,16 +80,22 @@ impl Repo {
             .map(OsString::from),
         );
         let output = crate::git::command(&args)
+            .env("LC_ALL", "C")
             .output()
             .map_err(crate::git::cannot_start)?;
         let text = std::str::from_utf8(&output.stdout)
             .context("repository paths must be UTF-8 for loop storage")?;
         let lines: Vec<_> = text.lines().collect();
-        ensure!(
-            !lines.is_empty(),
-            "this folder is not inside a Git project. Go into your project, or run `paradox init` here to make this folder one. Git says: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+        if lines.is_empty() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            let said = said.trim();
+            if said.contains("not a git repository (or any") {
+                bail!(
+                    "this folder is not inside a Git project. Go into your project, or run `paradox init` here to make this folder one. Git says: {said}"
+                );
+            }
+            bail!("Git cannot open this project. Git says: {said}");
+        }
         ensure!(
             !lines[0].starts_with("--path-format"),
             "Paradox needs Git 2.31 or newer"
