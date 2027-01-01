@@ -574,6 +574,21 @@ impl Coverage {
         Ok(())
     }
 
+    /// The name of a watched folder that directly holds tracked files. Our own
+    /// folder inside .git is none, or looking would never end.
+    fn watched_folder(&self, path: &Path) -> Option<String> {
+        if !self.watched.contains(path) {
+            return None;
+        }
+        let name = path.strip_prefix(&self.root).ok()?.to_str()?;
+        let name = name.replace('\\', "/");
+        let start = if name.is_empty() { 0 } else { name.len() + 1 };
+        self.files
+            .inside(&name)
+            .any(|file| !file[start..].contains('/'))
+            .then_some(name)
+    }
+
     fn relative(&self, path: &Path) -> Option<String> {
         // Resolve directory aliases, never a final symlink saved by an editor.
         let parent = normalized(path.parent()?);
@@ -1024,6 +1039,15 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                             && let Some(folder) = coverage.rewatch(&normalized_path, &mut watcher)
                         {
                             again.push(folder);
+                        }
+                        // Such as a folder that can be read again.
+                        if neighbours
+                            && let Some(folder) = coverage.watched_folder(&normalized_path)
+                        {
+                            let clock = Instant::now();
+                            touched.insert(folder);
+                            touched_at =
+                                Some((touched_at.map_or(clock, |(first, _)| first), clock));
                         }
                         if let Some(name) = coverage.relative(path) {
                             let clock = event_time;
