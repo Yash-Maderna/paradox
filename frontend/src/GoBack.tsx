@@ -6,14 +6,14 @@ import type { Comparison, FileVersions, LoopOverview, LoopsApi } from './types'
 
 const CodeDiff = lazy(() => import('./MonacoDiff'))
 
-type Props = { api: LoopsApi; overview: LoopOverview | null; busy: boolean; theme: 'light' | 'dark'; onBusy: (busy: boolean) => void; onChanged: () => void; report: (reason: unknown) => void; remembered?: { current: string | null } }
+type Props = { api: LoopsApi; overview: LoopOverview | null; busy: boolean; theme: 'light' | 'dark'; onBusy: (busy: boolean) => void; onChanged: () => void; report: (reason: unknown) => void; lastFile?: string | null; onFile?: (path: string | null) => void }
 type Shown = { key: string; value: Comparison }
 type Asked = { path: string; point: TimelinePoint }
 type Done = { path: string; text: string; undo?: string }
 
-export function GoBack({ api, overview, busy, theme, onBusy, onChanged, report, remembered }: Props) {
+export function GoBack({ api, overview, busy, theme, onBusy, onChanged, report, lastFile, onFile }: Props) {
   const [search, setSearch] = useState('')
-  const [chosen, setChosen] = useState<string | null>(() => remembered?.current ?? null)
+  const [chosen, setChosen] = useState<string | null>(lastFile ?? null)
   const [picked, setPicked] = useState<{ path: string; version: string } | null>(null)
   const [against, setAgainst] = useState<{ path: string; version: string } | null>(null)
   const [history, setHistory] = useState<FileVersions | null>(null)
@@ -54,7 +54,7 @@ export function GoBack({ api, overview, busy, theme, onBusy, onChanged, report, 
     return () => controller.abort()
   }, [api, path, version, other, key, overview, report])
   // Another tab in between must not lose the place.
-  useEffect(() => { if (remembered) remembered.current = chosen }, [remembered, chosen])
+  useEffect(() => { onFile?.(chosen) }, [onFile, chosen])
   const loaded = ready?.path
   useEffect(() => { if (scroll.current) scroll.current.scrollLeft = scroll.current.scrollWidth }, [loaded])
 
