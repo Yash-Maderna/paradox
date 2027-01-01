@@ -1180,3 +1180,21 @@ fn names_that_changed_only_in_case_stay_watched() {
     wait_for(|| saved("Deep/in.ts", "in a renamed folder"));
     watch.stop();
 }
+
+#[test]
+fn files_that_git_itself_changed_before_the_start_are_no_changes() {
+    let temp = fixture(3);
+    let root = temp.path();
+    git(root, &["switch", "-qc", "other"]);
+    fs::write(root.join("src/1.ts"), "other branch\n").unwrap();
+    git(root, &["commit", "-qam", "other"]);
+    px(root, &["loop"]);
+    let before = count(root);
+    git(root, &["switch", "-q", "main"]);
+    let mut watch = Session::start(root);
+    fs::write(root.join("src/2.ts"), "//> mine\n1\n").unwrap();
+    wait_for(|| !store(root).loops("src/2.ts").unwrap().is_empty());
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(count(root), before + 1);
+    watch.stop();
+}
