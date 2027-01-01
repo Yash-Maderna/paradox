@@ -966,7 +966,7 @@ fn a_file_that_cannot_be_read_just_now_is_tried_again() {
     {
         use std::os::unix::fs::PermissionsExt;
         fs::write(root.join("src/0.ts"), "held\n").unwrap();
-        fs::set_permissions(root.join("src"), fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(root.join("src"), fs::Permissions::from_mode(0o000)).unwrap();
         std::thread::sleep(Duration::from_millis(1000));
         fs::set_permissions(root.join("src"), fs::Permissions::from_mode(0o755)).unwrap();
     }
