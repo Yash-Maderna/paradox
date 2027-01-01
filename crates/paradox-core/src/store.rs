@@ -19,6 +19,8 @@ pub struct LoopStore {
     denylist: GlobSet,
     pending_stats: Vec<(String, (i64, u64))>,
     checked_dirs: HashSet<std::path::PathBuf>,
+    /// Copies written by the capture that runs now, with their charged size.
+    fresh: HashMap<String, u64>,
     pub(crate) _lock: File,
 }
 impl Drop for LoopStore {
@@ -269,6 +271,7 @@ impl LoopStore {
             denylist,
             pending_stats: Vec::new(),
             checked_dirs: HashSet::new(),
+            fresh: HashMap::new(),
             _lock: lock,
         };
         if let Err(error) = crate::moved::adopt(&store) {
@@ -519,6 +522,7 @@ impl LoopStore {
             self.index.execute_batch("PRAGMA synchronous=NORMAL;")?;
         }
         let result = self.capture_files(inputs, message);
+        self.fresh.clear();
         if several {
             self.index.execute_batch("PRAGMA synchronous=FULL;")?;
         }
@@ -531,7 +535,8 @@ impl LoopStore {
 
     /// Writing a copy waits for the disk. Several at once share that wait. What
     /// fails here is simply done again, one by one, by the ordinary pass.
-    fn write_ahead(&self, files: &[(String, fs::Metadata)]) {
+    fn write_ahead(&mut self, files: &[(String, fs::Metadata)]) {
+        let fresh = std::sync::Mutex::new(HashMap::new());
         let next = std::sync::atomic::AtomicUsize::new(0);
         let (root, blobs, limit) = (&self.repo.root, &self.blobs, self.config.size_limit_bytes);
         std::thread::scope(|scope| {
@@ -548,12 +553,17 @@ impl LoopStore {
                             && !bytes.iter().take(8192).any(|byte| *byte == 0)
                         {
                             let hash = blake3::hash(&bytes).to_hex().to_string();
-                            let _ = blobs.put(&hash, &bytes);
+                            if let Ok(size) = blobs.put(&hash, &bytes)
+                                && let Ok(mut fresh) = fresh.lock()
+                            {
+                                fresh.insert(hash, size);
+                            }
                         }
                     }
                 });
             }
         });
+        self.fresh = fresh.into_inner().unwrap_or_default();
     }
 
     fn capture_files(
@@ -871,7 +881,11 @@ impl LoopStore {
         let stored_size = if deleted {
             0
         } else {
-            i64::try_from(self.blobs.put(hash, bytes)?)?
+            // Just written and flushed by this very capture, under the same lock.
+            i64::try_from(match self.fresh.get(hash) {
+                Some(size) => *size,
+                None => self.blobs.put(hash, bytes)?,
+            })?
         };
         crate::fault("after_blob");
         self.index.execute_batch("BEGIN IMMEDIATE")?;
@@ -925,6 +939,7 @@ impl LoopStore {
                         .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
                 }
                 for hash in deleted {
+                    self.fresh.remove(&hash);
                     self.blobs.delete(&hash)?;
                 }
                 if compact {
@@ -940,6 +955,7 @@ impl LoopStore {
                     [hash],
                     |r| r.get::<_, bool>(0),
                 )? {
+                    self.fresh.remove(hash);
                     self.blobs.delete(hash)?;
                 }
                 Err(error)
