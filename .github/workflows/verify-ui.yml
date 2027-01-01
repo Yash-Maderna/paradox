@@ -58,7 +58,7 @@ jobs:
       fail-fast: false
       matrix: { os: [ubuntu-22.04, windows-latest, macos-15-intel] }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
@@ -85,6 +85,16 @@ jobs:
             for t in $(seq 200); do n=$("$p" loop --stats | sed 's/loops=\([0-9]*\).*/\1/'); [ "$n" -ge 6000 ] && break; sleep 0.5; done
             python -c "import time;print('SPEED watcher', round(time.time()-$s,1), 's', '$p'[-26:], '$n')"; "$p" watch --stop; cd - >/dev/null
           done; done
+      - name: Power cuts and kills with many files at once
+        if: always()
+        env: { PYTHONUTF8: '1', GIT_CONFIG_NOSYSTEM: '1', KILLS: '600' }
+        run: |
+          x=; [ "$RUNNER_OS" = Windows ] && x=.exe
+          git config --global user.name Tester; git config --global user.email tester@example.invalid
+          python -m venv "$RUNNER_TEMP/v" 2>/dev/null || python3 -m venv "$RUNNER_TEMP/v"; py="$RUNNER_TEMP/v/bin/python"; [ "$RUNNER_OS" = Windows ] && py="$RUNNER_TEMP/v/Scripts/python"
+          "$py" -m pip -q install zstandard blake3
+          if [ "$RUNNER_OS" = macOS ]; then echo "=== the version before"; PARADOX="$PWD/before/paradox" "$py" .github/power/many.py order || true; echo "=== now"; fi
+          PARADOX="$PWD/target/release/paradox$x" "$py" .github/power/many.py
       - name: Random use, four at a time
         env: { PYTHONUTF8: '1' }
         run: |
