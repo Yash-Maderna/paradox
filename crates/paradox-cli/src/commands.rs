@@ -149,7 +149,16 @@ fn print_loops(store: LoopStore, path: &str) -> Result<()> {
             }
         )?;
     }
-    let head = store.head_version(path)?;
+    let head = match store.head_version(path) {
+        Ok(head) => head,
+        // Such as a folder that stands there now. The saved copies still count.
+        Err(error) => {
+            drop(store);
+            print!("{text}");
+            println!("HEAD  not available: {error:#}");
+            return Ok(());
+        }
+    };
     if store.repo.head.is_empty() {
         writeln!(text, "HEAD  no commit (file absent)")?;
     } else {

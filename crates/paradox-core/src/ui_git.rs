@@ -484,6 +484,8 @@ fn diff_inner(git: &mut Git, path: &str, view: &str, commit: Option<&str>) -> Re
             git.checked(
                 &[
                     "--literal-pathspecs",
+                    "-c",
+                    "diff.suppressBlankEmpty=false",
                     "diff",
                     "--cached",
                     "--no-ext-diff",
@@ -509,6 +511,8 @@ fn diff_inner(git: &mut Git, path: &str, view: &str, commit: Option<&str>) -> Re
             git.checked(
                 &[
                     "--literal-pathspecs",
+                    "-c",
+                    "diff.suppressBlankEmpty=false",
                     "diff",
                     "--no-ext-diff",
                     "--no-textconv",
@@ -525,6 +529,8 @@ fn diff_inner(git: &mut Git, path: &str, view: &str, commit: Option<&str>) -> Re
         } else if new.1 {
             let output = git.run(
                 &[
+                    "-c",
+                    "diff.suppressBlankEmpty=false",
                     "diff",
                     "--no-index",
                     "--no-ext-diff",
@@ -703,7 +709,10 @@ fn selected_patch(
         while at + 1 < body.len() {
             let follows = body[at + 2..]
                 .iter()
-                .any(|line| !line.starts_with(if body[at].starts_with('-') { '+' } else { '-' }));
+                .any(|line| {
+                    !line.starts_with('\\')
+                        && !line.starts_with(if body[at].starts_with('-') { '+' } else { '-' })
+                });
             if no_newline(body.get(at + 1)) && at + 2 < body.len() && follows {
                 let line = body[at].clone();
                 if let Some(text) = line.strip_prefix(' ') {

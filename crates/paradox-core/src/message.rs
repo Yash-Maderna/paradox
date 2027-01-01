@@ -101,7 +101,9 @@ pub fn label(path: &Path, current: &[u8], previous: &[u8]) -> (String, bool) {
 /// Byte range of the complete permitted marker line, including its newline.
 pub fn marker_range(path: &Path, bytes: &[u8]) -> Option<std::ops::Range<usize>> {
     // Without any text it is no note, just characters that look like one.
-    if marker(path, bytes)?.trim().is_empty() {
+    // A note can be in an older text encoding. It is private all the same.
+    let line = String::from_utf8_lossy(message_line(bytes));
+    if marker(path, line.as_bytes())?.trim().is_empty() {
         return None;
     }
     let bom = if bytes.starts_with(BOM) { BOM.len() } else { 0 };

@@ -849,3 +849,75 @@ fn cancelling_lets_git_remove_its_lock() {
     waiting.join().unwrap();
     assert!(!lock.exists(), "index.lock was left behind");
 }
+
+fn kept_anywhere(f: &Fixture, path: &str, wanted: &[u8]) -> bool {
+    let store = LoopStore::open(f.repo()).unwrap();
+    store.loops(path).unwrap().iter().any(|row| {
+        let version = store.resolve(path, &row.id.to_string()).unwrap();
+        store.version_bytes(path, &version).unwrap() == wanted
+    })
+}
+
+#[test]
+fn a_file_that_replaced_a_tracked_folder_is_saved_first() {
+    for hard in [true, false] {
+        let f = Fixture::new();
+        fs::create_dir(f.0.path().join("d")).unwrap();
+        f.write("d/x", b"x\n");
+        f.initial();
+        fs::remove_dir_all(f.0.path().join("d")).unwrap();
+        f.write("d", b"my only copy\n");
+        f.run(if hard {
+            Action::Reset {
+                target: "HEAD".into(),
+                mode: ResetMode::Hard,
+            }
+        } else {
+            Action::Discard {
+                paths: vec!["d/x".into()],
+            }
+        });
+        assert_eq!(fs::read(f.0.path().join("d/x")).unwrap(), b"x\n");
+        assert!(kept_anywhere(&f, "d", b"my only copy\n"), "hard={hard}");
+    }
+}
+
+#[test]
+fn ignored_files_that_a_switch_or_merge_overwrites_are_saved_first() {
+    for merge in [true, false] {
+        let f = Fixture::new();
+        f.write(".gitignore", b"n\n");
+        f.initial();
+        f.git(&["checkout", "-qb", "other"]);
+        f.write("n", b"theirs\n");
+        f.git(&["add", "-f", "n"]);
+        f.git(&["commit", "-qm", "n"]);
+        f.git(&["checkout", "-q", "main"]);
+        f.write("n", b"my own\n");
+        f.run(if merge {
+            Action::Merge {
+                revision: "other".into(),
+            }
+        } else {
+            Action::BranchSwitch {
+                name: "other".into(),
+            }
+        });
+        assert_eq!(fs::read(f.0.path().join("n")).unwrap(), b"theirs\n");
+        assert!(kept_anywhere(&f, "n", b"my own\n"), "merge={merge}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn discarding_also_takes_back_a_changed_executable_bit() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.initial();
+    let file = f.0.path().join("a.ts");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    f.run(Action::Discard {
+        paths: vec!["a.ts".into()],
+    });
+    assert!(f.git(&["status", "--porcelain"]).is_empty());
+}

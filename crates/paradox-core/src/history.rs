@@ -997,12 +997,8 @@ impl LoopStore {
                     };
                     (*id, version)
                 });
-                let temp = self.writing_marker(
-                    &plan.path,
-                    &hash,
-                    plan.version.deleted,
-                    restored.clone(),
-                )?;
+                let temp =
+                    self.writing_marker(&plan.path, &hash, plan.version.deleted, restored.clone())?;
                 crate::fault("before_rewind_write");
                 let destination = self.repo.root.join(&plan.path);
                 let existed = self.valid_target(&plan.path)?;

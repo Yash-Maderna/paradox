@@ -62,6 +62,51 @@ pub(super) fn destructive(action: &Action) -> bool {
     )
 }
 
+/// Git writes these paths. Untracked and ignored files that stand there, or
+/// where one of their folders has to be, would be lost without a word.
+fn in_the_way(
+    git: &mut Git,
+    written: &BTreeSet<String>,
+    paths: &mut BTreeSet<String>,
+) -> Result<()> {
+    let root = git.repo.root.clone();
+    let tracked = git.checked(&["ls-files", "--cached", "-z"], None)?;
+    let tracked: std::collections::HashSet<&[u8]> = fields(&tracked).into_iter().collect();
+    for path in written {
+        for parent in std::path::Path::new(path).ancestors().skip(1) {
+            if fs::symlink_metadata(root.join(parent)).is_ok_and(|meta| !meta.is_dir())
+                && let Some(parent) = parent.to_str()
+            {
+                paths.insert(parent.to_owned());
+            }
+        }
+        let Ok(meta) = fs::symlink_metadata(root.join(path)) else {
+            continue;
+        };
+        if !meta.is_dir() {
+            if !tracked.contains(path.as_bytes()) {
+                paths.insert(path.clone());
+            }
+            continue;
+        }
+        let data = git.checked(
+            &[
+                "--literal-pathspecs",
+                "ls-files",
+                "--others",
+                "-z",
+                "--",
+                path,
+            ],
+            None,
+        )?;
+        for name in fields(&data) {
+            paths.insert(std::str::from_utf8(name)?.into());
+        }
+    }
+    Ok(())
+}
+
 fn selected_paths(git: &mut Git, action: &Action) -> Result<Vec<String>> {
     let mut paths = BTreeSet::new();
     if let Action::Discard { paths: selected } = action {
@@ -122,63 +167,33 @@ fn selected_paths(git: &mut Git, action: &Action) -> Result<Vec<String>> {
                 paths.insert(std::str::from_utf8(name)?.into());
             }
         }
-        if let Action::Reset {
+    }
+    let target = match action {
+        Action::Reset {
             target,
             mode: ResetMode::Hard,
-        } = action
-        {
-            let target = super::revision(git, target)?;
-            let changed =
-                git.checked(&["diff", "--name-only", "-z", "HEAD", &target, "--"], None)?;
-            for path in fields(&changed) {
-                let path = std::str::from_utf8(path)?;
-                let data = git.checked(
-                    &[
-                        "--literal-pathspecs",
-                        "ls-files",
-                        "--others",
-                        "-z",
-                        "--",
-                        path,
-                    ],
-                    None,
-                )?;
-                for name in fields(&data) {
-                    paths.insert(std::str::from_utf8(name)?.into());
-                }
-                // An untracked file can also stand where a folder is needed.
-                for parent in std::path::Path::new(path).ancestors().skip(1) {
-                    let full = git.repo.root.join(parent);
-                    if fs::symlink_metadata(&full).is_ok_and(|meta| !meta.is_dir())
-                        && let Some(parent) = parent.to_str()
-                    {
-                        paths.insert(parent.to_owned());
-                    }
-                }
-            }
-            // A tracked file may have been replaced by a folder of new files.
-            for path in paths.clone() {
-                if !fs::symlink_metadata(git.repo.root.join(&path)).is_ok_and(|meta| meta.is_dir())
-                {
-                    continue;
-                }
-                let data = git.checked(
-                    &[
-                        "--literal-pathspecs",
-                        "ls-files",
-                        "--others",
-                        "-z",
-                        "--",
-                        &path,
-                    ],
-                    None,
-                )?;
-                for name in fields(&data) {
-                    paths.insert(std::str::from_utf8(name)?.into());
-                }
-            }
+        } => Some(target.clone()),
+        Action::BranchSwitch { name } => Some(name.clone()),
+        Action::Merge { revision } | Action::CherryPick { revision } => Some(revision.clone()),
+        Action::Rebase { onto, .. } => Some(onto.clone()),
+        Action::Pull { remote, branch, .. } => Some(format!("refs/remotes/{remote}/{branch}")),
+        _ => None,
+    };
+    let mut written = paths.clone();
+    if let Some(target) = target
+        && git.head()?.is_some()
+        && let Ok(target) = super::revision(git, &target)
+    {
+        let changed = git.checked(&["diff", "--name-only", "-z", "HEAD", &target, "--"], None)?;
+        for path in fields(&changed) {
+            written.insert(std::str::from_utf8(path)?.to_owned());
         }
     }
+    if matches!(action, Action::StashCreate { .. } | Action::Reset { mode: ResetMode::Mixed | ResetMode::Soft, .. })
+    {
+        return Ok(paths.into_iter().collect());
+    }
+    in_the_way(git, &written, &mut paths)?;
     Ok(paths.into_iter().collect())
 }
 fn digest_file(path: &std::path::Path, hasher: &mut blake3::Hasher) -> Result<()> {
@@ -722,6 +737,8 @@ pub(super) fn discard(repo: &Repo, paths: &[String]) -> Result<Vec<crate::commit
             }
             args.extend(["--source=HEAD", "--", &path]);
             git.checked(&args, None)?;
+            #[cfg(unix)]
+            restore_executable_bit(&mut git, &path)?;
         } else {
             write_result(&mut store, &path, None)?;
             git.checked(
@@ -739,6 +756,38 @@ pub(super) fn discard(repo: &Repo, paths: &[String]) -> Result<Vec<crate::commit
         }
     }
     Ok(git.commands)
+}
+/// Going back keeps a file's permissions. Discarding also undoes a changed
+/// executable bit, the only permission that Git knows.
+#[cfg(unix)]
+fn restore_executable_bit(git: &mut Git, path: &str) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let entry = git.checked(
+        &[
+            "--literal-pathspecs",
+            "ls-files",
+            "--stage",
+            "-z",
+            "--",
+            path,
+        ],
+        None,
+    )?;
+    let target = git.repo.root.join(path);
+    let Ok(meta) = fs::symlink_metadata(&target) else {
+        return Ok(());
+    };
+    let wanted = entry.starts_with(b"100755");
+    let mode = meta.permissions().mode();
+    if meta.is_file() && (wanted || entry.starts_with(b"100644")) && (mode & 0o100 != 0) != wanted {
+        let mode = if wanted {
+            mode | (mode & 0o444) >> 2
+        } else {
+            mode & !0o111
+        };
+        fs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
 }
 pub(super) fn write_result(store: &mut LoopStore, path: &str, bytes: Option<&[u8]>) -> Result<()> {
     let target = store.repo.root.join(path);

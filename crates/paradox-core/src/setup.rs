@@ -110,9 +110,19 @@ fn renamed_shell_hook(previous: &Path) -> Option<(String, PathBuf)> {
 /// A moved program is looked up again. When it is gone the commit goes ahead,
 /// unless a message line that Paradox would have removed is about to be committed.
 const MISSING_BEFORE_COMMIT: &str = r#"if [ ! -x "$paradox_exe" ] && ! paradox_exe=$(command -v paradox); then
-  if git diff --cached --unified=0 --no-color --no-ext-diff --no-textconv -- ':(top)' ':(top,exclude,icase)*.json' | awk '
+  if git diff --cached --text --unified=0 --no-color --no-ext-diff --no-textconv -- ':(top)' ':(top,exclude,icase)*.json' | LC_ALL=C awk '
+    function note(text) {
+      sub(/^\357\273\277/, "", text)
+      if (text !~ /^(\/\/>|#>|;>|%>|\/\*>|<!-->|--[ \t]*>)[ \t]*[^ \t]/ || text ~ /^\/\/> using /) return 0
+      if (file ~ /\.(log|csv|tsv|patch|diff|hs|lhs)$/) return 0
+      if (file ~ /\.(txt|text|rst|adoc|org)$/) return text ~ /^\/\/>/
+      if (file ~ /\.(md|markdown|mdx|html|htm|xhtml|xml|svg|xaml)$/) return text ~ /^<!-->/
+      return 1
+    }
+    /^diff --git / { line = 0; file = ""; next }
+    /^\+\+\+ / && !line { file = tolower($0); sub(/[" \t]+$/, "", file); next }
     /^@@/ { split($3, at, /[+,]/); line = at[2]; next }
-    /^\+/ { if (line && line <= 2 && $0 ~ /^\+(\/\/>|#>|;>|%>|\/\*>|<!-->|--[ \t]*>)[ \t]*[^ \t]/ && $0 !~ /^\+\/\/> using /) found = 1; line++ }
+    /^\+/ { if (line && line <= 2 && note(substr($0, 2))) found = 1; line++ }
     END { exit !found }'
   then
     echo 'paradox: the program was moved or removed, so its message lines (such as //> note) cannot be taken out. Nothing was committed. Remove those lines, or install Paradox again and run: paradox init' >&2
@@ -435,7 +445,8 @@ fn check_config(repo: &Repo, edit: &Edit) -> Result<()> {
 }
 
 /// After a move the records still name the old place of the same hooks.
-fn rehome(manifest: &mut Manifest, hooks: &Path) {
+/// In a copied project they name the hooks of the original.
+fn rehome(manifest: &mut Manifest, hooks: &Path, common: &Path) {
     for event in ["pre-commit", "post-commit"] {
         let here = hooks.join(event);
         if manifest.hooks.iter().any(|record| record.path == here) {
@@ -443,7 +454,8 @@ fn rehome(manifest: &mut Manifest, hooks: &Path) {
         }
         if let Some(record) = manifest.hooks.iter_mut().find(|record| {
             record.path.file_name() == here.file_name()
-                && !record.path.exists()
+                && (!record.path.exists()
+                    || here.starts_with(common) && !record.path.starts_with(common))
                 && fs::read_to_string(&here).is_ok_and(|text| text == record.script)
         }) {
             record.path = here;
@@ -482,7 +494,7 @@ pub fn install(repo: Repo, exe: &Path) -> Result<()> {
         check_config(repo, edit)?;
     }
     let hooks = hooks_dir(repo)?;
-    rehome(&mut hook_manifest, &hooks);
+    rehome(&mut hook_manifest, &hooks, &repo.common);
     let known = hook_manifest
         .hooks
         .iter()
@@ -538,15 +550,24 @@ pub fn install(repo: Repo, exe: &Path) -> Result<()> {
                 .is_none_or(|m| m.is_file() || m.file_type().is_symlink()),
             "hook must be a file"
         );
-        let backup = existing
-            .is_some()
-            .then(|| hooks.join(format!("{event}.paradox-original")));
-        if let Some(backup) = &backup {
+        let ours = |path: &Path| fs::read_to_string(path).is_ok_and(|text| text.contains(MANAGED));
+        let original = hooks.join(format!("{event}.paradox-original"));
+        // Our own hook, but the record of it is lost. It must never be taken for
+        // the person's hook: it would call itself without end.
+        let orphan = existing.is_some() && ours(&path);
+        let backup = if orphan {
+            (original.exists() && !ours(&original)).then_some(original)
+        } else {
+            existing.is_some().then_some(original)
+        };
+        if let Some(backup) = backup.as_ref().filter(|_| !orphan) {
             set_aside(backup)?;
         }
         let script = script_for(
             exe,
-            backup.as_deref().filter(|_| runnable(&path)),
+            backup
+                .as_deref()
+                .filter(|backup| runnable(if orphan { backup } else { &path })),
             Some(event),
             true,
         )?;
@@ -557,7 +578,7 @@ pub fn install(repo: Repo, exe: &Path) -> Result<()> {
             owners: vec![repo.worktree.clone()],
         });
         write_manifest(&store, &hook_manifest_path, &hook_manifest)?;
-        if let Some(backup) = backup {
+        if let Some(backup) = backup.filter(|_| !orphan) {
             fs::rename(&path, backup)?;
         }
         atomic_write(&path, script.as_bytes())?;
@@ -617,11 +638,19 @@ pub fn uninstall(repo: Repo) -> Result<bool> {
     let hook_manifest_path = repo.store.join("setup-hooks.json");
     let mut hook_manifest = load_manifest_at(&hook_manifest_path)?;
     let active = hooks_dir(repo)?;
-    rehome(&mut hook_manifest, &active);
+    rehome(&mut hook_manifest, &active, &repo.common);
     let living = living_worktrees(repo)?;
     let mut retained = Vec::new();
     for mut hook in hook_manifest.hooks {
         if hook.path.parent() != Some(active.as_path()) {
+            if hook.path.exists() {
+                complete = false;
+                eprintln!(
+                    "paradox init: {} stays, because Git now uses the hooks in {}",
+                    hook.path.display(),
+                    active.display()
+                );
+            }
             retained.push(hook);
             continue;
         }
