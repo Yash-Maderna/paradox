@@ -2,6 +2,15 @@ use std::ffi::OsString;
 use std::io;
 use std::process::Command;
 
+/// What to tell a person when Git could not be started.
+pub fn cannot_start(error: io::Error) -> anyhow::Error {
+    if error.kind() == io::ErrorKind::NotFound {
+        anyhow::anyhow!("Git executable not found; install Git and put it on PATH")
+    } else {
+        anyhow::Error::new(error).context("could not run Git")
+    }
+}
+
 /// Capture bounded stdout/stderr concurrently, terminating on output overflow.
 pub fn output_bounded(
     mut command: Command,

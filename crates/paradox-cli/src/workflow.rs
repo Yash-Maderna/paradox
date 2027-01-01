@@ -38,7 +38,7 @@ pub fn hook(event: &str, globals: &[OsString]) -> Result<()> {
             if !files.is_empty() {
                 ensure!(
                     !paradox_core::commit::only_notes_were_staged(&repo)?,
-                    "nothing to commit, only private notes changed. To amend a commit, use `git commit --amend` without -a"
+                    "nothing to commit, only private notes changed. A first line such as `//> fix login` stays in your file and out of commits. To amend a commit, use `git commit --amend` without -a"
                 );
                 let more = files.len().saturating_sub(5);
                 let more = if more > 0 {
@@ -137,7 +137,8 @@ pub fn init(args: &[OsString], index: usize) -> Result<i32> {
         ask.extend(["rev-parse", "--git-dir"].map(OsString::from));
         let answer = paradox_core::git::command(&ask)
             .env("LC_ALL", "C")
-            .output()?;
+            .output()
+            .map_err(paradox_core::git::cannot_start)?;
         ensure!(
             !answer.status.success()
                 && String::from_utf8_lossy(&answer.stderr).contains("not a git repository"),
@@ -162,9 +163,13 @@ pub fn init(args: &[OsString], index: usize) -> Result<i32> {
             );
         }
     }
-    if !rest.is_empty() || Repo::discover(&globals).is_err() {
+    let created = rest.is_empty() && Repo::discover(&globals).is_err();
+    if !rest.is_empty() || created {
         ensure!(!uninstall, "uninstall requires an existing repository");
         let mut command = globals.clone();
+        if created {
+            command.extend(["-c", "advice.defaultBranchName=false"].map(OsString::from));
+        }
         command.push("init".into());
         command.extend(rest.iter().cloned());
         let status = paradox_core::git::command(&command).status()?;
@@ -206,10 +211,35 @@ pub fn init(args: &[OsString], index: usize) -> Result<i32> {
         }
         println!("Paradox hooks and owned editor/AI entries removed; loops retained.");
     } else {
+        let files = [
+            ".vscode/settings.json",
+            ".vscode/extensions.json",
+            ".claude/settings.json",
+        ]
+        .map(|name| (name, repo.root.join(name)));
+        let before = files.each_ref().map(|(_, path)| std::fs::read(path).ok());
         paradox_core::setup::install(repo, &std::env::current_exe()?)?;
+        if created {
+            println!("This folder was not a Git project, so Paradox made it one.");
+        }
         println!(
-            "Paradox initialized: editor/AI capture and Git hooks configured. Nothing is started automatically."
+            "Paradox is set up. It keeps saves of files that Git tracks:\n  \
+             VS Code, Cursor  once the extension \"Run on Save\" (emeraldwalk.runonsave) is installed\n  \
+             Claude Code      the files it edits\n  \
+             anything else    while `paradox watch --background` runs; it stops when nothing happens for a while"
         );
+        let changed: Vec<_> = files
+            .iter()
+            .zip(before)
+            .filter(|((_, path), before)| std::fs::read(path).ok() != *before)
+            .map(|((name, _), _)| *name)
+            .collect();
+        if !changed.is_empty() {
+            println!("Written in your project: {}", changed.join(", "));
+        }
+        if created {
+            println!("Git tracks no files here yet. To start: paradox commit -m \"start\"");
+        }
     }
     Ok(0)
 }

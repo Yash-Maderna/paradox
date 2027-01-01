@@ -8,9 +8,10 @@ use paradox_core::repo::Repo;
 #[derive(Parser)]
 #[command(
     name = "paradox ui",
-    about = "Open a local, session-only Git workspace in your browser"
+    about = "Open the page for this project in your browser"
 )]
 struct Options {
+    /// Only print the address
     #[arg(long)]
     no_open: bool,
     #[arg(long, hide = true)]

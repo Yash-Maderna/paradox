@@ -8,13 +8,16 @@ use std::process::{Command, Stdio};
 #[derive(Parser)]
 #[command(
     name = "paradox watch",
-    about = "Manually watch tracked files for this session; never starts automatically"
+    about = "Save every change of tracked files while this runs"
 )]
 struct Options {
+    /// Keep running after this command ends
     #[arg(long, conflicts_with_all=["stop", "status", "session_child"])]
     background: bool,
+    /// Stop it
     #[arg(long, conflicts_with_all=["background", "status", "session_child"])]
     stop: bool,
+    /// Show whether it runs
     #[arg(long, conflicts_with_all=["background", "stop", "session_child"])]
     status: bool,
     #[arg(long, hide = true)]
