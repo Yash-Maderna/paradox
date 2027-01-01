@@ -74,7 +74,10 @@ mod tests {
                 "https://sam:p@ss@example.com/a",
                 "https://•••@example.com/a",
             ),
-            ("'https://sam:pa'ss@example.com/a'", "'https://•••@example.com/a'"),
+            (
+                "'https://sam:pa'ss@example.com/a'",
+                "'https://•••@example.com/a'",
+            ),
             ("ssh://git@example.com/a", "ssh://git@example.com/a"),
             (
                 "ssh://sam:word@example.com/a",

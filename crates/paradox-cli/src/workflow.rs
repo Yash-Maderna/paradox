@@ -178,7 +178,10 @@ pub fn init(args: &[OsString], index: usize) -> Result<i32> {
                 folder.push(next);
             }
         }
-        if let Some(broken) = folder.ancestors().find(|folder| folder.join(".git").exists()) {
+        if let Some(broken) = folder
+            .ancestors()
+            .find(|folder| folder.join(".git").exists())
+        {
             anyhow::bail!(
                 "nothing was set up: {} already belongs to a Git project that Git cannot open. Git says: {}",
                 broken.display(),

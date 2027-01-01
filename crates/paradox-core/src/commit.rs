@@ -1049,10 +1049,7 @@ fn strip_index(repo: &Repo, committed_only: bool) -> Result<Vec<String>> {
         drop(updated);
         // tempfile's persist uses atomic replacement on Windows as well as Unix.
         // Interrupted, Git may already have ended and given up its own lock.
-        ensure!(
-            !crate::git::ctrl_c_pressed(),
-            "stopped before the commit"
-        );
+        ensure!(!crate::git::ctrl_c_pressed(), "stopped before the commit");
         temporary.persist(&path).map_err(|e| e.error)?;
         #[cfg(unix)]
         fs::File::open(parent)?.sync_all()?;
@@ -1272,11 +1269,17 @@ mod reason {
             "error: Your local changes would be overwritten: a.ts"
         );
         assert_eq!(
-            says("CONFLICT in a.ts\nAutomatic merge failed; fix conflicts\n", ""),
+            says(
+                "CONFLICT in a.ts\nAutomatic merge failed; fix conflicts\n",
+                ""
+            ),
             "Automatic merge failed; fix conflicts"
         );
         assert_eq!(
-            says("", "paradox: left your private note out of the commit: a.ts\nToo short.\n"),
+            says(
+                "",
+                "paradox: left your private note out of the commit: a.ts\nToo short.\n"
+            ),
             "Too short."
         );
         assert_eq!(says("", ""), "Git stopped with code 2");

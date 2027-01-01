@@ -114,9 +114,9 @@ fn uncovered(state: &paradox_core::watch::Status) -> String {
     }
     skipped
         + &format!(
-        "\nWARNING: {} folders are NOT watched, because the system allows no more watches; see watch-output.log",
-        state.uncovered
-    )
+            "\nWARNING: {} folders are NOT watched, because the system allows no more watches; see watch-output.log",
+            state.uncovered
+        )
 }
 
 pub fn run(args: &[OsString], index: usize) -> Result<i32> {
