@@ -1,26 +1,25 @@
-import subprocess,sys,tempfile,pathlib,time
+import subprocess,sys,time,tempfile,pathlib,os,platform,shutil
 old,new=sys.argv[1:3]
-def run(exe,n,group):
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
-        r=pathlib.Path(d); g=lambda *a: subprocess.run(['git','-c','user.name=T','-c','user.email=t@example.invalid',*a],cwd=r,check=True,capture_output=True)
-        g('init','-q'); names=[f's{i}.ts' for i in range(n)]
-        for x in names: (r/x).write_text(f'base {x}\n'*20)
-        g('add','.'); g('commit','-qm','a'); subprocess.run([exe,'loop'],cwd=r,check=True,capture_output=True)
-        for x in names: (r/x).write_text(f'new {x}\n'*20)
-        t=time.time()
-        for i in range(0,n,group): subprocess.run([exe,'loop',*names[i:i+group]],cwd=r,check=True,capture_output=True)
-        return time.time()-t
-for round in range(3):
-    for name,exe in (('old',old),('new',new)):
-        print(round,name,f'500 files in groups of 50: {run(exe,500,50):.1f}s   20 single saves: {run(exe,20,1):.2f}s',flush=True)
-
-import os
-os.environ['PARADOX_PROFILE_CAPTURE']='1'
-with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
-    r=pathlib.Path(d); g=lambda *a: subprocess.run(['git','-c','user.name=T','-c','user.email=t@example.invalid',*a],cwd=r,check=True,capture_output=True)
-    g('init','-q'); names=[f's{i}.ts' for i in range(100)]
-    for x in names: (r/x).write_text('base')
-    g('add','.'); g('commit','-qm','a'); subprocess.run([new,'loop'],cwd=r,capture_output=True)
-    for x in names: (r/x).write_text(f'new {x}')
-    for i in (0,50):
-        t=time.time(); o=subprocess.run([new,'loop',*names[i:i+50]],cwd=r,capture_output=True); print('PROFILE total','%.3f' % (time.time()-t),repr(o.stderr),flush=True)
+env={**os.environ,'GIT_CONFIG_GLOBAL':os.devnull}
+def run(*a,cwd,env=env):
+    return subprocess.run(a,cwd=cwd,env=env,capture_output=True,text=True,encoding='utf-8',errors='replace')
+def project(d,n):
+    r=pathlib.Path(d); g=lambda *a: run('git',*a,cwd=r)
+    g('init','-q','-b','main'); g('config','user.name','T'); g('config','user.email','t@example.invalid'); g('commit','-qm','0','--allow-empty')
+    for i in range(n): (r/f'f{i}.ts').write_text(f'//> note {i}\ncode {i}\n' if i%10==0 else f'code {i}\n')
+    return r
+for name,program in (('old',old),('new',new)):
+    for kind in ('paradox commit','git commit with hooks'):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            r=project(d,1500)
+            if kind[0]=='g': run(program,'init',cwd=r); run('git','add','-A',cwd=r)
+            t=time.time(); p=run(program,'commit','-qm','x',cwd=r) if kind[0]=='p' else run('git','commit','-qm','x',cwd=r)
+            t=time.time()-t
+            left=run('git','grep','-c','//> note','HEAD',cwd=r).stdout.count('\n')
+            print(f'RESULT {name} {kind}: {t:.1f}s exit={p.returncode} notes committed={left} {p.stderr[-200:]}',flush=True)
+if platform.system()=='Linux':
+    m='/mnt/noexec'; subprocess.run(['sudo','mkdir','-p',m]); subprocess.run(['sudo','mount','-t','tmpfs','-o','noexec,mode=1777','tmpfs',m],check=True)
+    for name,program in (('old',old),('new',new)):
+        with tempfile.TemporaryDirectory() as d:
+            r=project(d,1); p=run(program,'commit','-qm','x',cwd=r,env={**env,'TMPDIR':m})
+            print('RESULT noexec',name,'exit',p.returncode,repr(run('git','show','HEAD:f0.ts',cwd=r).stdout),p.stderr[-300:],os.listdir(r/'.git'),flush=True)
