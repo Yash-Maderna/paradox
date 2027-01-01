@@ -39,7 +39,7 @@ export function App({ api: suppliedApi, session = true }: { api?: WorkspaceApi; 
     const stored = localStorage.getItem('paradox-theme')
     return stored === 'light' || stored === 'dark' ? stored : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
   })
-  const lastFile = useRef<string | null>(null)
+  const [lastFile, setLastFile] = useState<string | null>(null)
   const amendDialog = useRef<HTMLDialogElement>(null)
 
   useEffect(() => { document.documentElement.dataset.theme = theme }, [theme])
@@ -127,7 +127,7 @@ export function App({ api: suppliedApi, session = true }: { api?: WorkspaceApi; 
       {error && <div role="alert" className="banner error">{error}<button onClick={() => setError('')}>Dismiss</button></div>}
       {notice && <div role="status" className="banner notice">{notice}</div>}
       {connection === 'closed' && session && <div className="banner error">Session ended. Run <code>paradox ui</code> again to reconnect.</div>}
-      {loading ? <div className="loading" role="status">Opening local repository…</div> : !status ? <div className="empty"><h2>Workspace unavailable</h2><p>Start this interface with <code>paradox ui</code> from a Git repository.</p><button onClick={refresh}>Try again</button></div> : tab === 'back' ? <GoBack api={api.loops} overview={overview} busy={busy} theme={theme} onBusy={setBusy} onChanged={refresh} report={report} remembered={lastFile} /> : <div className="content" hidden={tab === 'workflows'}>
+      {loading ? <div className="loading" role="status">Opening local repository…</div> : !status ? <div className="empty"><h2>Workspace unavailable</h2><p>Start this interface with <code>paradox ui</code> from a Git repository.</p><button onClick={refresh}>Try again</button></div> : tab === 'back' ? <GoBack api={api.loops} overview={overview} busy={busy} theme={theme} onBusy={setBusy} onChanged={refresh} report={report} lastFile={lastFile} onFile={setLastFile} /> : <div className="content" hidden={tab === 'workflows'}>
         {tab === 'changes' ? <>
           <aside className="files-pane"><header className="pane-heading"><div><span className="eyebrow">WORKING DIRECTORY</span><h2>{status.files.length} changed {status.files.length === 1 ? 'file' : 'files'}</h2></div></header>
             <FileList title="Staged" files={staged} selected={query} view="staged" busy={busy} select={selectFile} apply={apply} />
