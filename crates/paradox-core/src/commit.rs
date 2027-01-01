@@ -273,6 +273,10 @@ pub fn execute_commit(
         }
     }
     let temporary = mandatory_hooks(&repo, executable, no_verify)?;
+    let before_editor = temporary.path().join("staged-before-editor");
+    if selection.is_some() && std::env::var_os("GIT_INDEX_FILE").is_none() {
+        note_staged(&temporary.path().join("prepare-commit-msg"), &before_editor)?;
+    }
     let hook_option = format!("core.hooksPath={}", temporary.path().display());
     let mut command = if existing_index {
         let mut command = repo.command(&["-c", &hook_option, "commit"]);
@@ -295,7 +299,20 @@ pub fn execute_commit(
     if (preview || !record.as_ref().is_ok_and(|record| record.exit_code == 0))
         && let Some(selection) = &selection
     {
-        selection.restore()?;
+        // While the editor was open the person may have staged something in
+        // another window. Taking our staging back would take theirs along.
+        let theirs = match fs::read(&before_editor) {
+            Ok(before) => repo.git(&["ls-files", "--stage", "-z"])?.stdout != before,
+            Err(_) => false,
+        };
+        if theirs {
+            crate::store::log_at(
+                &log,
+                "the commit was given up, but other changes were staged meanwhile; all stay staged",
+            );
+        } else {
+            selection.restore()?;
+        }
     }
     let record = record?;
     let code = record.exit_code;
@@ -310,6 +327,25 @@ pub fn execute_commit(
         crate::store::log_at(&log, &format!("post-commit purge: {error:#}"));
     }
     Ok(CommitOutcome { code, commands })
+}
+
+/// Let the last hook before the editor write down what is staged. Git may use
+/// an index of its own for the commit; the person's `git add` uses the real one.
+fn note_staged(hook: &Path, into: &Path) -> Result<()> {
+    let into = into
+        .to_str()
+        .context("temporary path must be UTF-8")?
+        .replace('\\', "/");
+    let note = format!(
+        "#!/bin/sh\n(unset GIT_INDEX_FILE; cd \"$(git rev-parse --show-toplevel)\" && git ls-files --stage -z) > {} 2>/dev/null\n",
+        crate::setup::shell_quote(&into)
+    );
+    let script = fs::read_to_string(hook)?;
+    let rest = script
+        .strip_prefix("#!/bin/sh\n")
+        .context("unexpected commit hook")?;
+    fs::write(hook, note + rest)?;
+    Ok(())
 }
 
 const MAY_BE_EMPTY: &str = "PARADOX_MAY_BE_EMPTY";

@@ -240,9 +240,10 @@ per worktree in `<git-common-dir>/paradox/tracked.toml`; unrelated new directori
 Existing loops remain available after untracking. Git-reported renames carry loop
 history to the new path, and back again when the rename is undone or the other
 branch still has the old name. Otherwise branch changes do not move loops; each
-loop retains its recorded commit SHA. A rename that plain Git commits before any
-Paradox command, hook or `paradox init` setup sees it is not followed: the earlier
-copies stay listed under the old name (`paradox loops OLD`).
+loop retains its recorded commit SHA. A rename that plain Git commits before
+Paradox sees it is followed the next time Paradox looks at the project, if the
+branch grew from the last commit Paradox saw there. After more than 200 new commits
+only the newest 200 are searched.
 
 M3 migrates the M2 index transactionally while preserving IDs and blobs. Temporary
 rewind pins recover after a crash without clearing permanent user pins. A short

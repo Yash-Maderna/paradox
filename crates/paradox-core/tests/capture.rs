@@ -424,11 +424,7 @@ fn many_named_files_at_once_each_get_their_own_copy() {
     fs::write(root.join("picture.bin"), b"\0\x01\x02").unwrap();
     for i in 0..120 {
         // Some with the same contents, written by several helpers at once.
-        fs::write(
-            root.join(format!("{i}.ts")),
-            format!("new {}\n", i / 2 * 2),
-        )
-        .unwrap();
+        fs::write(root.join(format!("{i}.ts")), format!("new {}\n", i / 2 * 2)).unwrap();
         inputs.push(format!("{i}.ts").into());
     }
     let report = store.capture(&inputs).unwrap();

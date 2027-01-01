@@ -394,8 +394,19 @@ impl Repo {
         if !grown.status.success() {
             return Ok(Vec::new());
         }
+        // Commit by commit, oldest first: a file that was rewritten and then
+        // renamed has nothing in common with the one at the start any more.
+        // After a very long time away only the newest commits are looked at.
+        let range = format!("{seen}..{}", self.head);
         let output = self.git_offline(&[
-            "diff",
+            "log",
+            "--reverse",
+            "--topo-order",
+            "--max-count=200",
+            "--no-show-signature",
+            "--no-notes",
+            "--no-decorate",
+            "--format=",
             "--name-status",
             "-z",
             "--find-renames",
@@ -403,11 +414,18 @@ impl Repo {
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
-            seen,
-            &self.head,
+            &range,
             "--",
         ])?;
-        rename_records(&output.stdout)
+        let mut whole: Vec<(String, String)> = Vec::new();
+        for (old, new) in rename_records(&output.stdout)? {
+            // Renamed twice: only the first and the newest name count.
+            match whole.iter_mut().find(|(_, now)| *now == old) {
+                Some((_, now)) => *now = new,
+                None => whole.push((old, new)),
+            }
+        }
+        Ok(whole)
     }
 
     pub fn previous_path(&self, path: &str, commit: &str) -> Result<String> {
