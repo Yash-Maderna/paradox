@@ -23,7 +23,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults: { run: { shell: bash } }
-    env: { MACOSX_DEPLOYMENT_TARGET: '11.0' }
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+      # Older processors must be able to run it, whatever the compiler prefers.
+      CFLAGS_x86_64_unknown_linux_gnu: -march=x86-64
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/frontend

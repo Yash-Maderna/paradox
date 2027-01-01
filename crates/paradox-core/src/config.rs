@@ -24,7 +24,9 @@ impl Default for Config {
             retention_hours: 24,
             retention_min_loops: 20,
             secrets_denylist: vec![
-                ".env*".into(),
+                ".env".into(),
+                ".env.*".into(),
+                ".envrc".into(),
                 "*.pem".into(),
                 "*.key".into(),
                 "id_rsa*".into(),
@@ -48,14 +50,46 @@ impl Default for Config {
 }
 
 /// Names that usually hold passwords or keys but are not banned from loops.
-const ASK_BEFORE_COMMIT: [&str; 7] = [
+const ASK_BEFORE_COMMIT: [&str; 39] = [
+    "*.env",
+    ".npmrc",
+    ".pgpass",
+    ".my.cnf",
+    ".htpasswd",
+    ".dockercfg",
+    "**/.docker/config.json",
+    "**/.kube/config",
+    "kubeconfig",
+    "*.kubeconfig",
+    "credentials",
+    "credentials.csv",
+    "credentials.ini",
+    "credentials.toml",
+    "credentials.yaml",
+    "credentials.yml",
     "credentials.json",
+    "client_secret*.json",
+    "*firebase-adminsdk*.json",
+    "secret.json",
+    "secret.yaml",
+    "secret.yml",
+    "private_key",
+    "private_key.txt",
+    "private-key.txt",
+    "*.p8",
+    "*.key.*",
+    "*.pem.*",
+    "*.tfstate",
+    "*.tfstate.*",
+    "*.tfvars",
     "service-account*.json",
     "service_account*.json",
     "secrets.json",
     "secrets.toml",
     "secrets.yaml",
     "secrets.yml",
+    "secrets.ini",
+    "secrets.env",
 ];
 
 /// Public halves and fill-in templates are meant to be shared.
@@ -158,6 +192,12 @@ mod tests {
             "deploy/credentials.json",
             "service-account-live.json",
             "config/secrets.yml",
+            "config/production.env",
+            ".aws/credentials",
+            "home/.kube/config",
+            "client_secret_1.json",
+            "server.key.bak",
+            "terraform.tfstate",
         ] {
             assert!(found(path), "{path}");
         }
@@ -168,6 +208,10 @@ mod tests {
             "src/environment.ts",
             "src/keyboard.ts",
             "docs/secrets.md",
+            ".envoy/conf.yaml",
+            ".environment.ts",
+            "src/credentials.ts",
+            "src/config.json",
         ] {
             assert!(!found(path), "{path}");
         }

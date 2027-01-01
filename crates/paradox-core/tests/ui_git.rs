@@ -295,3 +295,73 @@ fn first_graph_page_on_one_hundred_thousand_commits_is_bounded_and_fast() {
     let next = ui_git::graph(f.repo(), page["next_cursor"].as_str()).unwrap();
     assert_ne!(page["commits"][0]["sha"], next["commits"][0]["sha"]);
 }
+
+#[test]
+fn lines_after_a_last_line_without_a_break_are_not_glued_to_it() {
+    let f = Fixture::new();
+    f.initial("one\ntwo");
+    f.write("a.ts", "one\ntwo\nthree\nfour");
+    f.lines(&f.diff("working"), &["three"], false);
+    assert_eq!(f.git(&["show", ":a.ts"]), "one\ntwo\nthree\n");
+    f.git(&["add", "a.ts"]);
+    f.lines(&f.diff("staged"), &["three"], true);
+    assert_eq!(f.git(&["show", ":a.ts"]), "one\ntwo\nfour");
+}
+
+#[test]
+fn taking_back_a_removed_last_line_does_not_glue_it() {
+    let f = Fixture::new();
+    f.initial("one\ntwo\nthree\n");
+    f.write("a.ts", "one\ntwo");
+    f.git(&["add", "a.ts"]);
+    f.lines(&f.diff("staged"), &["three"], true);
+    assert_eq!(f.git(&["show", ":a.ts"]), "one\ntwo\nthree\n");
+}
+
+#[test]
+fn stage_all_stops_for_new_password_files_but_a_named_one_works() {
+    let f = Fixture::new();
+    f.initial("one\n");
+    f.write("a.ts", "two\n");
+    f.write(".env", "KEY=1\n");
+    let error = ui_git::stage(f.repo(), StageRequest::All, false).unwrap_err();
+    assert!(error.to_string().contains(".env"), "{error:#}");
+    assert!(f.git(&["diff", "--cached", "--name-only"]).is_empty());
+    let named = StageRequest::Files {
+        paths: vec![".env".into()],
+    };
+    ui_git::stage(f.repo(), named, false).unwrap();
+    ui_git::stage(f.repo(), StageRequest::All, false).unwrap();
+    assert_eq!(f.git(&["diff", "--cached", "--name-only"]), ".env\na.ts\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_name_that_is_not_utf8_does_not_break_the_status() {
+    use std::os::unix::ffi::OsStrExt;
+    let f = Fixture::new();
+    f.initial("one\n");
+    let name = std::ffi::OsStr::from_bytes(b"caf\xe9.ts");
+    fs::write(f.0.path().join(name), "x\n").unwrap();
+    let status = ui_git::status(f.repo()).unwrap();
+    assert_eq!(status["files"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn changing_the_only_line_of_a_file_without_a_last_break_works_both_ways() {
+    for (old, new) in [
+        ("old", "new"),
+        ("a\nold", "a\nnew"),
+        ("old", "new\n"),
+        ("old\n", "new"),
+    ] {
+        let f = Fixture::new();
+        f.initial(old);
+        f.write("a.ts", new);
+        f.git(&["config", "diff.suppressBlankEmpty", "true"]);
+        f.lines(&f.diff("working"), &["old", "new"], false);
+        assert_eq!(f.git(&["show", ":a.ts"]), new);
+        f.lines(&f.diff("staged"), &["old", "new"], true);
+        assert_eq!(f.git(&["show", ":a.ts"]), old);
+    }
+}

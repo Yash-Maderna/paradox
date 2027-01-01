@@ -7,7 +7,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use crate::blob::{BlobStore, atomic_write, reject_link};
+use crate::blob::{BlobStore, atomic_write, reject_link, remove_expected, replace_expected};
 use crate::store::{Loop, LoopStore, NewLoop, file_mode, now, stamp};
 
 #[derive(Clone, Debug)]
@@ -73,6 +73,12 @@ struct WritingMarker {
     expected_hash: String,
     deleted: bool,
     started_ms: i64,
+    /// The half-written file beside the real one, if the program was killed.
+    #[serde(default)]
+    temp: String,
+    /// The safety copy made before, and what was put in its place.
+    #[serde(default)]
+    restored: Option<(i64, String)>,
 }
 
 pub fn absolute_time(ts: i64) -> String {
@@ -195,8 +201,10 @@ impl LoopStore {
         );
         let result = (|| -> Result<()> {
             let exists = self.valid_target(&marker.path)?;
+            self.remove_leftover(&marker)?;
             if marker.deleted {
                 if !exists {
+                    self.note_restored(&marker.restored)?;
                     self.index.execute(
                         "DELETE FROM stat_cache WHERE worktree=?1 AND path=?2",
                         params![self.repo.worktree, marker.path],
@@ -226,6 +234,7 @@ impl LoopStore {
                     && size as u64 == state.1
                     && hash == marker.expected_hash
             }) {
+                self.note_restored(&marker.restored)?;
                 return Ok(());
             }
             let current = self.read_working(&marker.path)?;
@@ -237,6 +246,7 @@ impl LoopStore {
                     current.state.context("missing file state")?,
                     &marker.expected_hash,
                 )?;
+                self.note_restored(&marker.restored)?;
             }
             Ok(())
         })();
@@ -244,6 +254,56 @@ impl LoopStore {
         // wrongly suppress a later external edit back to the same bytes.
         self.remove_writing_marker()?;
         result
+    }
+
+    fn note_restored(&self, restored: &Option<(i64, String)>) -> Result<()> {
+        if let Some((id, version)) = restored {
+            self.index.execute(
+                "INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![format!("restored/{id}"), version],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn remove_leftover(&self, marker: &WritingMarker) -> Result<()> {
+        if !marker.temp.starts_with(".pending-") || marker.temp.contains(['/', '\\']) {
+            return Ok(());
+        }
+        let target = self.repo.root.join(&marker.path);
+        let leftover = target.with_file_name(&marker.temp);
+        if !fs::symlink_metadata(&leftover).is_ok_and(|meta| meta.is_file()) {
+            return Ok(());
+        }
+        let hash = |path: &Path| {
+            fs::read(path)
+                .map(|bytes| blake3::hash(&bytes).to_hex().to_string())
+                .unwrap_or_default()
+        };
+        // After the swap it holds what was in the file before. Keep that if it
+        // is a save made at that very moment, which has no copy yet.
+        let swapped = if marker.deleted {
+            !target.exists()
+        } else {
+            hash(&target) == marker.expected_hash
+        };
+        let old = hash(&leftover);
+        if swapped && old != marker.expected_hash {
+            let known: bool = self.index.query_row(
+                "SELECT EXISTS(SELECT 1 FROM blobs WHERE hash=?1)",
+                [&old],
+                |row| row.get(0),
+            )?;
+            if !known {
+                self.log(&format!(
+                    "an interrupted rewind left a newer version in {}",
+                    leftover.display()
+                ));
+                return Ok(());
+            }
+        }
+        fs::remove_file(leftover)?;
+        Ok(())
     }
 
     fn commit_time(&self, commit: &str) -> Result<i64> {
@@ -267,7 +327,7 @@ impl LoopStore {
             return Ok(true);
         }
         if self.index.query_row(
-            "SELECT EXISTS(SELECT 1 FROM loops WHERE worktree=?1 AND path=?2)",
+            "SELECT EXISTS(SELECT 1 FROM loops WHERE worktree=?1 AND (path=?2 OR id IN (SELECT id FROM loop_names WHERE path=?2)))",
             params![self.repo.worktree, path],
             |row| row.get::<_, bool>(0),
         )? {
@@ -373,7 +433,10 @@ impl LoopStore {
             .context("time is out of range")?
             .to_rfc3339();
         let before = format!("--before={time}");
-        let output = self.repo.git(&["rev-list", "-1", &before, "HEAD"])?;
+        // What this branch held then, not what a later merged branch held.
+        let output = self
+            .repo
+            .git(&["rev-list", "-1", "--first-parent", &before, "HEAD", "--"])?;
         let commit = std::str::from_utf8(&output.stdout)?.trim();
         if commit.is_empty() {
             return Ok(None);
@@ -431,7 +494,7 @@ impl LoopStore {
                 _ => false,
             };
             if !newer {
-                return Ok(Version::from_loop(record));
+                return self.after_rewind(path, record);
             }
         }
         if let Some((commit, ts)) = commit {
@@ -443,6 +506,53 @@ impl LoopStore {
             );
         }
         bail!("no recorded version at or before that time for {path:?}; choose HEAD or a loop ID")
+    }
+
+    /// A safety copy holds what was there before going back. From that moment on
+    /// the file held the version that was put back.
+    fn after_rewind(&self, path: &str, record: Loop) -> Result<Version> {
+        let restored: Option<String> = self
+            .index
+            .query_row(
+                "SELECT value FROM meta WHERE key=?1",
+                [format!("restored/{}", record.id)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(restored) = restored else {
+            return Ok(Version::from_loop(record));
+        };
+        if restored == "absent" {
+            return Ok(Version {
+                path: path.into(),
+                source: Source::Absent,
+                id: None,
+                ts: record.ts,
+                label: "deleted".into(),
+                deleted: true,
+                mode: None,
+            });
+        }
+        if let Some(rest) = restored.strip_prefix("git ") {
+            let (mode, oid) = rest.split_once(' ').context("invalid restored version")?;
+            return Ok(Version {
+                path: path.into(),
+                source: Source::Git(oid.into()),
+                id: None,
+                ts: record.ts,
+                label: "commit".into(),
+                deleted: false,
+                mode: mode.parse().ok(),
+            });
+        }
+        let id = restored
+            .parse::<i64>()
+            .context("invalid restored version")?;
+        self.loops(path)?
+            .into_iter()
+            .find(|record| record.id == id)
+            .map(Version::from_loop)
+            .with_context(|| format!("the version {path} held at that time is no longer kept"))
     }
 
     pub fn resolve(&self, path: &str, selector: &str) -> Result<Version> {
@@ -467,9 +577,35 @@ impl LoopStore {
         }
         let loops = self.loops(path)?;
         if selector == "undo" {
-            return loops
+            // The newest by number: the clock may have been set back. A copy equal
+            // to the file is no step back.
+            let mut safety: Vec<_> = loops
                 .into_iter()
-                .find(|record| record.kind == "safety")
+                .filter(|record| record.kind == "safety")
+                .collect();
+            safety.sort_by_key(|record| std::cmp::Reverse(record.id));
+            let current = self.read_working(path).ok();
+            // A new file can have the name that another one had before. It must
+            // not turn into that other file.
+            let own: HashSet<i64> = self
+                .index
+                .prepare("SELECT id FROM loops WHERE worktree=?1 AND path=?2 AND kind='safety'")?
+                .query_map([self.repo.worktree.as_str(), path], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            if !own.is_empty() || current.as_ref().is_some_and(|current| !current.deleted) {
+                safety.retain(|record| own.contains(&record.id));
+            }
+            let differs = |record: &Loop| {
+                current.as_ref().is_none_or(|current| {
+                    record.deleted != current.deleted
+                        || !record.deleted
+                            && record.blob_hash != blake3::hash(&current.bytes).to_hex().as_str()
+                })
+            };
+            let at = safety.iter().position(differs).unwrap_or(0);
+            return safety
+                .into_iter()
+                .nth(at)
                 .map(Version::from_loop)
                 .context("no safety loop to undo to");
         }
@@ -579,10 +715,13 @@ impl LoopStore {
                     size <= self.config.size_limit_bytes,
                     "Git version exceeds the loop size limit"
                 );
-                let output = self.repo.git(&["cat-file", "blob", oid])?;
+                // The form Git itself would check out: line endings and filters.
+                let output =
+                    self.repo
+                        .git(&["cat-file", "--filters", &format!("--path={path}"), oid])?;
                 ensure!(
-                    output.stdout.len() as u64 == size,
-                    "Git object size changed"
+                    output.stdout.len() as u64 <= self.config.size_limit_bytes,
+                    "Git version exceeds the loop size limit"
                 );
                 Ok(output.stdout)
             }
@@ -620,16 +759,22 @@ impl LoopStore {
                 }
             })
             .collect();
-        Ok(
-            similar::TextDiff::from_lines(old_text.as_ref(), new_text.as_ref())
-                .unified_diff()
-                .context_radius(3)
-                .header(
-                    &format!("a/{safe_path} ({})", a.label),
-                    &format!("b/{safe_path} ({})", b.label),
-                )
-                .to_string(),
-        )
+        // Two very different long files would take minutes to match perfectly.
+        let text = similar::TextDiff::configure()
+            .timeout(std::time::Duration::from_secs(1))
+            .diff_lines(old_text.as_ref(), new_text.as_ref())
+            .unified_diff()
+            .context_radius(3)
+            .header(
+                &format!("a/{safe_path} ({})", a.label),
+                &format!("b/{safe_path} ({})", b.label),
+            )
+            .to_string();
+        Ok(if text.is_empty() && old != new {
+            "The versions differ in characters that cannot be shown here\n".into()
+        } else {
+            text
+        })
     }
 
     pub fn pin_loop(&self, id: i64, pinned: bool) -> Result<()> {
@@ -693,7 +838,13 @@ impl LoopStore {
     pub fn preview_at(&mut self, at: i64) -> Result<RewindPreview> {
         self.capture(&[])?;
         let commit = self.commit_before(at)?;
-        let mut paths: Vec<_> = self.repo.tracked(&[])?.into_iter().collect();
+        let left_out = self.repo.left_out()?;
+        let mut paths: Vec<_> = self
+            .repo
+            .tracked(&[])?
+            .into_iter()
+            .filter(|path| !left_out.contains(path) || self.repo.root.join(path).exists())
+            .collect();
         paths.sort();
         let mut preview = RewindPreview::default();
         for path in paths {
@@ -726,7 +877,15 @@ impl LoopStore {
         Ok(preview)
     }
 
-    pub(crate) fn writing_marker(&mut self, path: &str, hash: &str, deleted: bool) -> Result<()> {
+    /// Returns the name that the half-written file has to use.
+    pub(crate) fn writing_marker(
+        &mut self,
+        path: &str,
+        hash: &str,
+        deleted: bool,
+        restored: Option<(i64, String)>,
+    ) -> Result<String> {
+        let temp = format!(".pending-{}-{}", std::process::id(), now()?);
         let marker = toml::to_string(&WritingMarker {
             worktree: self.repo.worktree.clone(),
             pid: std::process::id(),
@@ -734,6 +893,8 @@ impl LoopStore {
             expected_hash: hash.into(),
             deleted,
             started_ms: now()?,
+            temp: temp.clone(),
+            restored,
         })?;
         ensure!(
             marker.len() <= 65536,
@@ -756,7 +917,8 @@ impl LoopStore {
             self.config.store_cap_bytes = cap;
             result?;
         }
-        atomic_write(&file, marker.as_bytes())
+        atomic_write(&file, marker.as_bytes())?;
+        Ok(temp)
     }
 
     /// All target versions and all safety loops are protected before any write.
@@ -781,15 +943,15 @@ impl LoopStore {
         let result = (|| -> Result<Vec<(String, i64)>> {
             for plan in plans {
                 if let Some(id) = plan.version.id {
-                    let path: String = self
+                    let known: bool = self
                         .index
                         .query_row(
-                            "SELECT path FROM loops WHERE id=?1 AND worktree=?2",
-                            params![id, self.repo.worktree],
+                            "SELECT path=?3 OR id IN (SELECT id FROM loop_names WHERE path=?3) FROM loops WHERE id=?1 AND worktree=?2",
+                            params![id, self.repo.worktree, plan.path],
                             |row| row.get(0),
                         )
                         .context("target expired since preview; run the preview again")?;
-                    ensure!(path == plan.path, "version/path mismatch");
+                    ensure!(known, "version/path mismatch");
                     if self.temporary_pin(id)? {
                         protected.push(id);
                     }
@@ -834,28 +996,38 @@ impl LoopStore {
                     "file changed after its safety loop; rewind stopped"
                 );
                 let hash = blake3::hash(&target).to_hex().to_string();
-                self.writing_marker(&plan.path, &hash, plan.version.deleted)?;
+                let same = current.deleted == plan.version.deleted && *previous_hash == hash;
+                let restored = (!same).then(|| {
+                    let version = match (&plan.version.source, plan.version.id) {
+                        (_, Some(id)) => id.to_string(),
+                        (Source::Git(oid), _) => {
+                            format!("git {} {oid}", plan.version.mode.unwrap_or(0o644))
+                        }
+                        _ => "absent".to_owned(),
+                    };
+                    (*id, version)
+                });
+                let temp =
+                    self.writing_marker(&plan.path, &hash, plan.version.deleted, restored.clone())?;
                 crate::fault("before_rewind_write");
                 let destination = self.repo.root.join(&plan.path);
                 let existed = self.valid_target(&plan.path)?;
                 if plan.version.deleted {
                     if existed {
-                        fs::remove_file(&destination)?;
-                        #[cfg(unix)]
-                        File::open(destination.parent().context("missing parent")?)?.sync_all()?;
+                        remove_expected(&destination, &temp, &current.bytes)?;
                     }
                     self.index.execute(
                         "DELETE FROM stat_cache WHERE worktree=?1 AND path=?2",
                         params![self.repo.worktree, plan.path],
                     )?;
                 } else {
-                    atomic_write(&destination, &target)?;
-                    #[cfg(unix)]
-                    if !existed && let Some(mode) = plan.version.mode {
-                        use std::os::unix::fs::PermissionsExt;
-                        fs::set_permissions(&destination, fs::Permissions::from_mode(mode))?;
-                        File::open(&destination)?.sync_all()?;
-                    }
+                    replace_expected(
+                        &destination,
+                        &temp,
+                        &target,
+                        plan.version.mode,
+                        (!current.deleted).then_some(current.bytes.as_slice()),
+                    )?;
                     crate::fault("after_rewind_write");
                     let written = self.read_working(&plan.path)?;
                     ensure!(
@@ -868,6 +1040,7 @@ impl LoopStore {
                         &hash,
                     )?;
                 }
+                self.note_restored(&restored)?;
                 self.remove_writing_marker()?;
                 completed.push((plan.path.clone(), *id));
             }

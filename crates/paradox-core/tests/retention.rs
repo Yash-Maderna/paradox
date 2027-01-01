@@ -346,7 +346,7 @@ proptest! {
         let ending=if crlf {"\r\n"} else {"\n"};let first=if shebang {format!("#!/bin/sh{ending}")} else {String::new()};
         let close=match prefix {"/*>"=>" */","<!-->"=>" -->",_=>""};
         let mut bytes=format!("{first}{prefix} message ü{close}{ending}").into_bytes();bytes.extend_from_slice(&body);
-        let range=paradox_core::message::marker_range(Path::new("a.ts"),&bytes).unwrap();
+        let range=paradox_core::message::marker_range(Path::new(match prefix {"-->"|"-- >"=>"a.sql",";>"=>"a.ini","%>"=>"a.tex",_=>"a.ts"}),&bytes).unwrap();
         let mut stripped=bytes[..range.start].to_vec();stripped.extend_from_slice(&bytes[range.end..]);
         let mut expected=first.into_bytes();expected.extend_from_slice(&body);prop_assert_eq!(stripped,expected);
     }

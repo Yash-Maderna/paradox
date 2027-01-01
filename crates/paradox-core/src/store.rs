@@ -33,6 +33,8 @@ pub struct CaptureReport {
     pub unchanged: usize,
     pub skipped: usize,
     pub hashed: usize,
+    /// Files that could not be read just now, so trying again can help.
+    pub missed: Vec<String>,
 }
 
 pub struct WatchCapture {
@@ -70,11 +72,23 @@ pub(crate) struct NewLoop<'a> {
 }
 
 pub(crate) fn stamp(meta: &fs::Metadata) -> Result<(i64, u64)> {
-    let time = meta.modified()?.duration_since(UNIX_EPOCH)?.as_nanos();
-    Ok((
-        i64::try_from(time).context("file time exceeds supported range")?,
-        meta.len(),
-    ))
+    let time = match meta.modified()?.duration_since(UNIX_EPOCH) {
+        Ok(time) => i64::try_from(time.as_nanos()).context("file time exceeds supported range")?,
+        Err(before) => -i64::try_from(before.duration().as_nanos())
+            .context("file time exceeds supported range")?,
+    };
+    // Programs can keep a file's old time while changing it. The system's own
+    // change time cannot be kept, so both together tell such an edit.
+    #[cfg(unix)]
+    let time = {
+        use std::os::unix::fs::MetadataExt;
+        let changed = meta
+            .ctime()
+            .wrapping_mul(1_000_000_000)
+            .wrapping_add(meta.ctime_nsec());
+        time.wrapping_mul(31).wrapping_add(changed)
+    };
+    Ok((time, meta.len()))
 }
 
 pub(crate) fn file_mode(meta: &fs::Metadata) -> Option<u32> {
@@ -224,6 +238,11 @@ impl LoopStore {
             index.execute_batch("PRAGMA foreign_keys=ON;")?;
             migration?;
         }
+        // Other names a copy is known by, after its file was renamed.
+        index.execute_batch(
+            "CREATE TABLE IF NOT EXISTS loop_names(path TEXT NOT NULL,id INTEGER NOT NULL REFERENCES loops(id) ON DELETE CASCADE,at INTEGER NOT NULL,PRIMARY KEY(path,id)) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS loop_names_id ON loop_names(id);",
+        )?;
         // The exclusive repository lock proves any remaining operation leases
         // came from a terminated process. Permanent user pins are not in here.
         if index.query_row("SELECT EXISTS(SELECT 1 FROM operation_pins)", [], |row| {
@@ -252,6 +271,9 @@ impl LoopStore {
             checked_dirs: HashSet::new(),
             _lock: lock,
         };
+        if let Err(error) = crate::moved::adopt(&store) {
+            store.log(&format!("moved project: {error:#}"));
+        }
         if let Err(error) = store.recover_writing_marker() {
             store.log(&format!("writing marker recovery: {error:#}"));
         }
@@ -267,12 +289,12 @@ impl LoopStore {
     }
 
     pub fn loops(&self, path: &str) -> Result<Vec<Loop>> {
-        let mut statement = self.index.prepare("SELECT id,path,blob_hash,ts,message,auto_label,head_sha,pinned,size,kind,deleted,mode FROM loops WHERE worktree=?1 AND path=?2 ORDER BY ts DESC,id DESC")?;
+        let mut statement = self.index.prepare("SELECT id,path,blob_hash,ts,message,auto_label,head_sha,pinned,size,kind,deleted,mode FROM loops WHERE worktree=?1 AND (path=?2 OR id IN (SELECT id FROM loop_names WHERE path=?2)) ORDER BY ts DESC,id DESC")?;
         Ok(statement
             .query_map(params![self.repo.worktree, path], |r| {
                 Ok(Loop {
                     id: r.get(0)?,
-                    path: r.get(1)?,
+                    path: path.to_owned(),
                     blob_hash: r.get(2)?,
                     ts: r.get(3)?,
                     message: r.get(4)?,
@@ -311,6 +333,64 @@ impl LoopStore {
         self.capture_inner(inputs, None)
     }
 
+    /// Say which of the files named by a person have no copy, and why. A silent
+    /// success would make them, or their AI, believe the file is safe.
+    pub fn not_kept(
+        &self,
+        inputs: &[std::path::PathBuf],
+        report: &CaptureReport,
+    ) -> Result<Vec<String>> {
+        let mut notes = Vec::new();
+        // One folder stands for many files, so the numbers say nothing then.
+        let folders = inputs.iter().any(|input| {
+            let path = self.repo.root.join(&self.repo.prefix).join(input);
+            path.is_dir()
+        });
+        if !folders && report.saved + report.unchanged >= inputs.len() {
+            return Ok(notes);
+        }
+        let paths = inputs
+            .iter()
+            .map(|path| self.repo.relative(path))
+            .collect::<Result<Vec<_>>>()?;
+        let tracked = self.repo.tracked(&paths)?;
+        for path in paths {
+            let full = self.repo.root.join(&path);
+            let meta = fs::symlink_metadata(&full).ok();
+            if meta.as_ref().is_some_and(fs::Metadata::is_dir) {
+                continue;
+            }
+            let reason = if self.denied(&path) {
+                "its name looks like it holds passwords or keys".to_owned()
+            } else if !tracked.contains(&path) {
+                match meta {
+                    None => "there is no such file".to_owned(),
+                    Some(_) => format!("Git does not track it yet; run `paradox track {path}`"),
+                }
+            } else if let Some(meta) = meta {
+                let start = File::open(&full).and_then(|file| {
+                    let mut start = Vec::new();
+                    file.take(8192).read_to_end(&mut start).map(|_| start)
+                });
+                if !meta.is_file() {
+                    "it is a link, not a normal file".to_owned()
+                } else if meta.len() > self.config.size_limit_bytes {
+                    "it is larger than the size limit".to_owned()
+                } else if start.is_ok_and(|start| start.contains(&0)) {
+                    "it is not a text file".to_owned()
+                } else if inputs.len() == 1 {
+                    "it changed or could not be read just now; run this again".to_owned()
+                } else {
+                    continue;
+                }
+            } else {
+                continue;
+            };
+            notes.push(format!("{path} was not saved: {reason}"));
+        }
+        Ok(notes)
+    }
+
     /// Watch uses the ordinary locked capture path, including dedup and skips.
     pub fn capture_watch(
         &mut self,
@@ -339,11 +419,54 @@ impl LoopStore {
                 self.log(&format!("watch capture: {error:#}"));
                 CaptureReport {
                     saved: created.len(),
+                    missed: inputs
+                        .iter()
+                        .filter_map(|path| self.repo.relative(path).ok())
+                        .collect(),
                     ..CaptureReport::default()
                 }
             }
         };
         Ok(WatchCapture { report, created })
+    }
+
+    /// Which of these files differ from what was last seen of them.
+    pub(crate) fn changed_unseen(&self, paths: &[String]) -> Result<Vec<String>> {
+        let mut changed = Vec::new();
+        let mut unknown = Vec::new();
+        let mut checked = HashSet::new();
+        for path in paths {
+            if self.denied(path) {
+                continue;
+            }
+            let Ok(meta) = self.repo.regular_file_cached(path, &mut checked) else {
+                continue;
+            };
+            match (meta, self.cache(path)?) {
+                (None, None) => {}
+                (None, Some(_)) => changed.push(path.clone()),
+                (Some(meta), Some(seen)) => {
+                    if stamp(&meta)? != (seen.0, seen.1) {
+                        changed.push(path.clone());
+                    }
+                }
+                (Some(meta), None) => unknown.push((path.clone(), stamp(&meta)?)),
+            }
+        }
+        if !unknown.is_empty() {
+            let dirty = self.repo.dirty()?;
+            self.index.execute_batch("BEGIN IMMEDIATE")?;
+            for (path, state) in unknown {
+                if dirty.contains(&path) {
+                    changed.push(path);
+                } else if let Err(error) = self.cache_write(&path, state, "") {
+                    self.index.execute_batch("ROLLBACK")?;
+                    return Err(error);
+                }
+            }
+            self.index.execute_batch("COMMIT")?;
+        }
+        Ok(changed)
     }
 
     /// Classify only IDs proven to have been inserted by this watcher. Pins and
@@ -465,7 +588,17 @@ impl LoopStore {
             eprintln!("capture profile: metadata {:?}", started.elapsed());
         }
         let mut report = CaptureReport::default();
+        // Files that Git leaves out of the folder on purpose are not deleted.
+        let left_out = if metadata.iter().any(|meta| matches!(meta, Ok(None))) {
+            self.repo.left_out()?
+        } else {
+            HashSet::new()
+        };
         for (path, meta) in tracked.into_iter().zip(metadata) {
+            if matches!(meta, Ok(None)) && left_out.contains(&path) {
+                report.unchanged += 1;
+                continue;
+            }
             let cache = match &cache_map {
                 Some(map) => map.get(&path).cloned(),
                 None => self.cache(&path)?,
@@ -494,6 +627,7 @@ impl LoopStore {
                 Err(error) => {
                     self.log(&format!("capture {path}: {error:#}"));
                     report.skipped += 1;
+                    report.missed.push(path);
                 }
             }
         }
@@ -524,6 +658,19 @@ impl LoopStore {
         Ok(report)
     }
 
+    /// The newest copy: its contents, whether the file was gone, and whether a
+    /// rewind put something else in its place right after.
+    fn newest(&self, path: &str) -> Result<Option<(String, bool, bool)>> {
+        Ok(self
+            .index
+            .query_row(
+                "SELECT blob_hash,deleted,EXISTS(SELECT 1 FROM meta WHERE key='restored/'||loops.id) FROM loops WHERE worktree=?1 AND path=?2 ORDER BY ts DESC,id DESC LIMIT 1",
+                params![self.repo.worktree, path],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?)
+    }
+
     fn capture_one(
         &mut self,
         path: &str,
@@ -542,10 +689,11 @@ impl LoopStore {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
             }
-            let latest: Option<bool> = self.index.query_row(
-                "SELECT deleted FROM loops WHERE worktree=?1 AND path=?2 ORDER BY ts DESC,id DESC LIMIT 1",
-                params![self.repo.worktree,path], |row| row.get(0)).optional()?;
-            if latest == Some(true) {
+            let latest = self.newest(path)?;
+            if latest
+                .as_ref()
+                .is_some_and(|(_, deleted, replaced)| *deleted && !replaced)
+            {
                 return Ok((false, false, false));
             }
             if latest.is_none() {
@@ -611,17 +759,18 @@ impl LoopStore {
             "file changed during capture; next save will retry"
         );
         let hash = blake3::hash(&bytes).to_hex().to_string();
-        let latest = self.index.query_row("SELECT blob_hash,deleted FROM loops WHERE worktree=?1 AND path=?2 ORDER BY ts DESC,id DESC LIMIT 1",
-            params![self.repo.worktree,path], |r| Ok((r.get::<_,String>(0)?, r.get::<_,bool>(1)?))).optional()?;
+        let latest = self.newest(path)?;
         if latest
             .as_ref()
-            .is_some_and(|(old, deleted)| !deleted && old == &hash)
+            .is_some_and(|(old, deleted, replaced)| !deleted && !replaced && old == &hash)
+            && self.blobs.get(&hash).is_ok()
         {
             self.cache_write(path, state, &hash)?;
             return Ok((false, true, false));
         }
         let previous = match latest {
-            Some((old, false)) => self.blobs.get(&old)?,
+            // Only for the label. A damaged copy must not stop later saves.
+            Some((old, false, _)) => self.blobs.get(&old).unwrap_or_default(),
             _ => Vec::new(),
         };
         let (message, auto_label) = match kind.1 {
@@ -734,6 +883,10 @@ impl LoopStore {
     }
 
     fn metadata_bytes(&self) -> Result<u64> {
+        Ok(self.index_bytes()? + self.side_file_bytes()?)
+    }
+
+    fn index_bytes(&self) -> Result<u64> {
         // WAL is short-lived and truncated on successful command completion.
         let pages: u64 = self
             .index
@@ -744,6 +897,10 @@ impl LoopStore {
         let page_size: u64 = self
             .index
             .query_row("PRAGMA page_size", [], |r| sql_size(r, 0))?;
+        Ok(pages.saturating_sub(free) * page_size)
+    }
+
+    fn side_file_bytes(&self) -> Result<u64> {
         let other: u64 = [
             "index.sqlite3-shm",
             "lock",
@@ -779,7 +936,7 @@ impl LoopStore {
                 markers += entry.metadata()?.len().max(4096);
             }
         }
-        Ok(pages.saturating_sub(free) * page_size + other + markers + pending + 8192)
+        Ok(other + markers + pending + 8192)
     }
 
     pub fn bytes(&self) -> Result<u64> {
@@ -797,16 +954,27 @@ impl LoopStore {
             return Ok(garbage);
         }
         let target = (self.config.store_cap_bytes as u128 * 9 / 10) as u64;
-        while self.bytes()? > target {
-            let oldest = self
-                .index
-                .query_row(
-                    "SELECT l.id,l.blob_hash FROM loops l WHERE l.pinned=0 AND EXISTS(SELECT 1 FROM loops newer WHERE newer.worktree=l.worktree AND newer.path=l.path AND newer.id>l.id) ORDER BY l.ts,l.id LIMIT 1",
-                    [],
-                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-                )
-                .optional()?;
-            let Some((id, hash)) = oldest else {
+        // One ordered list, one look at the other files: a full store holds
+        // tens of thousands of copies and everybody waits for this.
+        let side_files = self.side_file_bytes()?;
+        let mut oldest = self
+            .index
+            .prepare(
+                "SELECT id,blob_hash FROM loops WHERE pinned=0 AND id NOT IN (SELECT MAX(id) FROM loops GROUP BY worktree,path) ORDER BY ts,id",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(i64, String)>>>()?
+            .into_iter();
+        let used = |store: &Self| -> Result<u64> {
+            let blobs: u64 = store.index.query_row(
+                "SELECT CAST(value AS INTEGER) FROM meta WHERE key='blob_bytes'",
+                [],
+                |r| sql_size(r, 0),
+            )?;
+            Ok(blobs + store.index_bytes()? + side_files)
+        };
+        while used(self)? > target {
+            let Some((id, hash)) = oldest.next() else {
                 self.log("Storage cap cannot be met without removing pinned or newest per-file loops; retained those loops");
                 eprintln!(
                     "paradox: storage cap exceeded; pinned and newest per-file loops were retained"
@@ -862,6 +1030,10 @@ impl LoopStore {
                 [],
             )?;
             self.index.execute("UPDATE meta SET value=(SELECT COALESCE(SUM(stored_size),0) FROM blobs) WHERE key='blob_bytes'", [])?;
+            self.index.execute(
+                "DELETE FROM meta WHERE key LIKE 'restored/%' AND CAST(substr(key,10) AS INTEGER) NOT IN (SELECT id FROM loops)",
+                [],
+            )?;
             self.evict()
         })() {
             Ok(g) => g,

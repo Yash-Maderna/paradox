@@ -44,10 +44,67 @@ impl Repo {
 }
 
 impl LoopStore {
+    /// A rename that was undone, or that the current branch does not have: the
+    /// copies belong to the name that exists now.
+    fn follow_undone_renames(&self) -> Result<()> {
+        let pairs: Vec<(String, String)> = self
+            .index
+            .prepare(
+                "SELECT l.path,n.path FROM loops l JOIN loop_names n ON n.id=l.id WHERE l.worktree=?1 AND n.path<>l.path GROUP BY l.path,n.path ORDER BY MAX(n.at) DESC",
+            )?
+            .query_map([&self.repo.worktree], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        let asked: HashSet<String> = pairs
+            .iter()
+            .flat_map(|(now, other)| [now.clone(), other.clone()])
+            .collect();
+        let present = self.repo.tracked(&asked.into_iter().collect::<Vec<_>>())?;
+        let back: Vec<_> = pairs
+            .into_iter()
+            .filter(|(now, other)| !present.contains(now) && present.contains(other))
+            .collect();
+        self.move_copies(&back, true)
+    }
+
     fn apply_git_renames(&self, renames: &[(String, String)]) -> Result<()> {
+        let mut all = renames.to_vec();
+        // Git compares with the last commit: after a second rename it names the
+        // first and the newest name, but the copies are under the one between.
+        for (old, new) in renames {
+            let between: Vec<String> = self
+                .index
+                .prepare("SELECT DISTINCT l.path FROM loops l JOIN loop_names n ON n.id=l.id WHERE l.worktree=?1 AND n.path=?2 AND l.path NOT IN (?2,?3)")?
+                .query_map([&self.repo.worktree, old, new], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            if between.is_empty() {
+                continue;
+            }
+            let present = self.repo.tracked(&between)?;
+            all.extend(
+                between
+                    .into_iter()
+                    .filter(|name| {
+                        !present.contains(name)
+                            && fs::symlink_metadata(self.repo.root.join(name)).is_err()
+                    })
+                    .map(|name| (name, new.clone())),
+            );
+        }
+        self.move_copies(&all, false)
+    }
+
+    /// Every copy remembers the names it had, so it is found under all of them,
+    /// even if Git took two different files for a rename. Going `back`, a copy
+    /// returns only to a name it had; one made under the newer name follows.
+    fn move_copies(&self, renames: &[(String, String)], back: bool) -> Result<()> {
         if renames.is_empty() {
             return Ok(());
         }
+        // A new file under the old name has copies of its own.
+        let registered = self.repo.extra_tracked()?;
         self.index.execute_batch("BEGIN IMMEDIATE")?;
         let result = (|| -> Result<()> {
             for (old, new) in renames {
@@ -56,12 +113,31 @@ impl LoopStore {
                         && self.repo.relative(&self.repo.root.join(new))? == *new,
                     "invalid Git rename paths"
                 );
-                if self.denied(old) || self.denied(new) || old == new {
+                if self.denied(old)
+                    || self.denied(new)
+                    || old == new
+                    || !back && registered.contains(old)
+                {
                     continue;
                 }
+                let chosen = if back {
+                    " AND (id IN (SELECT id FROM loop_names WHERE path=?3) OR id NOT IN (SELECT id FROM loop_names))"
+                } else {
+                    " AND ?3<>''"
+                };
                 self.index.execute(
-                    "UPDATE loops SET path=?1 WHERE worktree=?2 AND path=?3",
-                    rusqlite::params![new, self.repo.worktree, old],
+                    &format!("INSERT OR REPLACE INTO loop_names SELECT path,id,?4 FROM loops WHERE worktree=?1 AND path=?2{chosen}"),
+                    rusqlite::params![self.repo.worktree, old, new, crate::store::now()?],
+                )?;
+                // Those copies now carry the old name too, so look for both.
+                let chosen = if back {
+                    " AND (id IN (SELECT id FROM loop_names WHERE path=?3) OR id NOT IN (SELECT id FROM loop_names WHERE path<>?2))"
+                } else {
+                    ""
+                };
+                self.index.execute(
+                    &format!("UPDATE loops SET path=?3 WHERE worktree=?1 AND path=?2{chosen}"),
+                    rusqlite::params![self.repo.worktree, old, new],
                 )?;
                 self.index.execute(
                     "DELETE FROM stat_cache WHERE worktree=?1 AND path IN (?2,?3)",
@@ -101,6 +177,7 @@ impl LoopStore {
             Ok(renames) => self.apply_git_renames(&renames)?,
             Err(error) => self.log(&format!("staged rename detection skipped: {error:#}")),
         }
+        self.follow_undone_renames()?;
         if let Some(signature) = self.repo.index_signature() {
             self.index.execute("INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![key, signature])?;
         }
@@ -122,6 +199,7 @@ impl LoopStore {
         }
         let changes = self.repo.changes()?;
         self.apply_git_renames(&changes.renames)?;
+        self.follow_undone_renames()?;
         if let Some(signature) = self.repo.index_signature() {
             self.index.execute("INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![key, signature])?;
             self.index.execute("INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![format!("rename_index/{}", self.repo.worktree), signature])?;

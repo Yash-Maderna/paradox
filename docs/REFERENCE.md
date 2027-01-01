@@ -54,6 +54,8 @@ builds and tests on GitHub's Windows, Linux and macOS machines. After a successf
 run, download the matching `paradox-Windows-X64`, `paradox-Linux-X64` or macOS
 artifact from that run. Extract it and run the binary locally with Git on PATH.
 The macOS runner architecture is shown in the artifact name.
+The Linux artifact is built on the newest Ubuntu and needs a recent system and a
+processor with AVX2. Release downloads are built for older ones too.
 
 During M6, frontend development/builds use the owner's existing
 local Node/npm and local browser testing. The local Node version stays unchanged.
@@ -148,8 +150,14 @@ and never falls back to copying and deleting its contents.
 Explicit saves only consider tracked paths. A scan with no file arguments examines
 the tracked set and records changed files; untracked directories are not traversed.
 Secret-denylisted paths, binary files, symlinks and files above the size limit are
-skipped. Repeated identical content is deduped. Save errors are nonfatal and go to
-the bounded `<git-common-dir>/paradox/log`.
+skipped. When a file was named, `loop` prints `X was not saved: <reason>`; a folder
+means its tracked files and `.` the whole project. Repeated identical content is
+deduped, and a damaged or missing copy is written again when the same content comes
+back. Save errors are nonfatal and go to the bounded `<git-common-dir>/paradox/log`.
+
+`rewind FILE undo` never uses a copy that now belongs to another, renamed file.
+
+Copies belong to a working tree. They follow it when its folder is renamed or moved.
 
 On contention, `loop` tries the lock for 15 ms, writes a tiny pending path marker,
 and exits successfully. The lock holder drains markers using current file
@@ -160,7 +168,9 @@ at the same path continues its history; rewind can restore a pre-deletion versio
 Messages use `//>`, `#>`, `-->`, `-- >`, `;>`, `%>`, `/*> message */` or
 `<!--> message -->` on the first line. Shebang and standalone `<?php` files use
 line two. Closed markers must end on that line; code after a closing delimiter
-is not a marker. An unchanged message line gets an automatic diff label instead.
+is not a marker. A style counts only where it is a comment in that kind of file:
+`#>` is a note in Python but text in Markdown, and `.txt` files accept only `//>`.
+Scala's `//> using` and markers without text are left alone. An unchanged message line gets an automatic diff label instead.
 JSON always gets an automatic label. No working file is edited by capture.
 Loop storage requires UTF-8 paths. Repository paths containing line breaks are
 refused because discovery output would be ambiguous; Git pass-through still
@@ -206,7 +216,8 @@ A comparison without selectors first captures pending edits and can therefore
 be empty. Use explicit versions to inspect earlier changes.
 
 Each rewind protects its target and records a durable `before rewind` safety
-loop before replacing only the named file. `undo` restores that safety state;
+loop before replacing only the named file. If another program saves the file at that
+moment, its version stays and the rewind stops. `undo` restores that safety state;
 it can also undo recreating a deleted file. Binary, oversized, secret-denylisted
 or linked working files cannot be safely backed up and are refused. Binary or
 oversized targets are refused too, so the result remains eligible for undo. Existing
@@ -227,8 +238,11 @@ uses Git's ignore rules and happens only when requested. Registrations are store
 per worktree in `<git-common-dir>/paradox/tracked.toml`; unrelated new directories remain ignored.
 `untrack` removes only explicit registration: files in `git ls-files` remain tracked.
 Existing loops remain available after untracking. Git-reported renames carry loop
-history to the new path; otherwise it stays under the old path. Branch changes do
-not move loops; each loop retains its recorded commit SHA.
+history to the new path, and back again when the rename is undone or the other
+branch still has the old name. Otherwise branch changes do not move loops; each
+loop retains its recorded commit SHA. A rename that plain Git commits before any
+Paradox command, hook or `paradox init` setup sees it is not followed: the earlier
+copies stay listed under the old name (`paradox loops OLD`).
 
 M3 migrates the M2 index transactionally while preserving IDs and blobs. Temporary
 rewind pins recover after a crash without clearing permanent user pins. A short
@@ -259,7 +273,8 @@ work outside a Git repository. Other snippet choices are `jetbrains` and `sublim
 
 Existing editor settings, JSONC comments/trailing commas and unrelated hooks are
 preserved. Git hooks honor `core.hooksPath` and run existing executable hooks
-first. Shared Git hooks have repository-wide ownership; editor/AI config belongs
+first. A hooks folder that Git tracks or that lies outside the project is shared
+with others, so init leaves it alone and says so. Shared Git hooks have repository-wide ownership; editor/AI config belongs
 to each worktree. Uninstall removes only matching owned entries and restores
 original hooks after their last initialized worktree uninstalls. Edited managed
 hooks are retained with a message. Loop history is retained after uninstall.
@@ -374,7 +389,8 @@ that repository on exit. It enforces the same stored per-OS ceiling.
 
 Rebase conflict continuation has one safety restriction: remove any line-1 AI
 message marker from each resolved working file and stage it again before using
-Continue. Paradox refuses a marked resolution without changing files or the
+Continue. This check is made by the browser page; `git rebase --continue` in a
+terminal commits what was staged, including a marker. The page refuses a marked resolution without changing files or the
 index, because Git requires working/index equality and may select its commit
 tree before running commit hooks. A rebase `prepare-commit-msg` hook that changes
 the selected staged tree also stops continuation; that user hook may already
@@ -393,7 +409,13 @@ It is never automatic and never installed as a service. Idle sessions stop after
 30 minutes by default; set `watch_idle_minutes = 0` in `<git-common-dir>/paradox/config.toml` to
 disable idle exit. Only eligible tracked-file directories are watched, with
 300 ms per-file debounce and bulk-operation protection. Linux users get an exact
-coverage warning if the inotify watch limit is too low; raise
+coverage warning if the inotify watch limit is too low; `--status` repeats it. Raise
 `fs.inotify.max_user_watches` with `sysctl` as the warning describes.
+A file that changes all the time is still saved every few seconds, and stopping
+first saves what is waiting. The session ends when its project folder is moved.
+A file that another program holds for a moment is tried again for about a minute.
+Windows and macOS can miss changes when many come at once, so the other files in a
+changed folder are checked there as well.
+
 Background notices go to `<git-common-dir>/paradox/watch-output.log`; capture errors go to
 `<git-common-dir>/paradox/log`. See the [M4.5 verification report](milestones/M4.5.md).

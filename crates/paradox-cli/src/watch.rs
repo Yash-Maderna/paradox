@@ -96,6 +96,17 @@ fn detach() -> Result<()> {
     Ok(())
 }
 
+/// Never let a partial watch look like a complete one.
+fn uncovered(state: &paradox_core::watch::Status) -> String {
+    if state.uncovered == 0 {
+        return String::new();
+    }
+    format!(
+        "\nWARNING: {} folders are NOT watched, because the system allows no more watches; see watch-output.log",
+        state.uncovered
+    )
+}
+
 pub fn run(args: &[OsString], index: usize) -> Result<i32> {
     let options = match Options::try_parse_from(&args[index..]) {
         Ok(options) => options,
@@ -108,14 +119,19 @@ pub fn run(args: &[OsString], index: usize) -> Result<i32> {
     let repo = Repo::discover(&args[..index])?;
     if options.status {
         match paradox_core::watch::status(&repo)? {
+            Some(state) if !state.covers(&repo) => println!(
+                "not running here; another worktree of this repository is being watched: {}",
+                state.root.display()
+            ),
             Some(state) => println!(
-                "running pid={} uptime_seconds={} loops_created={}",
+                "running pid={} uptime_seconds={} loops_created={}{}",
                 state.pid,
                 paradox_core::store::now()?
                     .saturating_sub(state.started_ms)
                     .max(0)
                     / 1000,
-                state.loops_created
+                state.loops_created,
+                uncovered(&state)
             ),
             None => println!("not running"),
         }
@@ -189,8 +205,10 @@ pub fn run(args: &[OsString], index: usize) -> Result<i32> {
             format!("stops after {} min idle", state.idle_minutes)
         };
         println!(
-            "Paradox watching {} tracked files; {idle_notice}; background pid={}; use paradox watch --stop",
-            state.tracked_files, state.pid
+            "Paradox watching {} tracked files; {idle_notice}; background pid={}; use paradox watch --stop{}",
+            state.tracked_files,
+            state.pid,
+            uncovered(&state)
         );
         return Ok(0);
     }
