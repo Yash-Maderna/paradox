@@ -413,8 +413,8 @@ fn exact_losses(
             }
             commit_losses(git, &old, None, Some(&reference), losses)?;
             hints.push(format!(
-                "Restore exact branch with argv {}",
-                json!(["git", "update-ref", reference, old])
+                "To get the branch back: git update-ref {} {old}",
+                crate::setup::shell_quote(&reference)
             ));
         }
         Action::TagDelete { name } => {
@@ -447,8 +447,8 @@ fn exact_losses(
                 )?;
             }
             hints.push(format!(
-                "Restore the original annotated/lightweight tag with argv {}",
-                json!(["git", "update-ref", reference, old])
+                "To get the tag back: git update-ref {} {old}",
+                crate::setup::shell_quote(&reference)
             ));
         }
         Action::Reset { target, mode } => {

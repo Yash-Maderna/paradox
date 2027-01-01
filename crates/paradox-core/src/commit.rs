@@ -25,6 +25,41 @@ pub struct CommandRecord {
     pub stderr: String,
 }
 
+impl CommandRecord {
+    /// Git's own reason for stopping, short enough for one message.
+    pub fn reason(&self) -> String {
+        let mut lines = Vec::new();
+        let mut belongs = false;
+        for line in self.stderr.lines() {
+            belongs = ["error:", "fatal:", "paradox:"]
+                .iter()
+                .any(|start| line.starts_with(start))
+                || belongs && line.starts_with(['\t', ' ']);
+            if belongs {
+                lines.push(line.trim());
+            }
+        }
+        if lines.is_empty() {
+            // A merge with conflicts says so here.
+            let last = |text: &str| {
+                let line = text.lines().rfind(|line| !line.trim().is_empty());
+                line.map(|line| line.trim().to_owned())
+            };
+            return last(&self.stdout)
+                .or_else(|| last(&self.stderr))
+                .unwrap_or_else(|| format!("Git stopped with code {}", self.exit_code));
+        }
+        let more = lines.len().saturating_sub(8);
+        lines.truncate(8);
+        let text = lines.join(" ");
+        if more > 0 {
+            format!("{text} and {more} more")
+        } else {
+            text
+        }
+    }
+}
+
 pub struct CommitOutcome {
     pub code: i32,
     pub commands: Vec<CommandRecord>,
@@ -1166,5 +1201,34 @@ impl LoopStore {
         crate::fault("after_purge_commit");
         self.gc()?;
         Ok(remove.len())
+    }
+}
+
+#[cfg(test)]
+mod reason {
+    fn says(stdout: &str, stderr: &str) -> String {
+        super::CommandRecord {
+            argv: Vec::new(),
+            exit_code: 2,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        }
+        .reason()
+    }
+
+    #[test]
+    fn a_failed_command_names_gits_own_reason() {
+        assert_eq!(
+            says(
+                "",
+                "error: Your local changes would be overwritten:\n\ta.ts\nMerge failed.\nhint: x\n"
+            ),
+            "error: Your local changes would be overwritten: a.ts"
+        );
+        assert_eq!(
+            says("CONFLICT in a.ts\nAutomatic merge failed; fix conflicts\n", ""),
+            "Automatic merge failed; fix conflicts"
+        );
+        assert_eq!(says("", ""), "Git stopped with code 2");
     }
 }
