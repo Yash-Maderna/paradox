@@ -311,6 +311,59 @@ impl LoopStore {
         self.capture_inner(inputs, None)
     }
 
+    /// Say which of the files named by a person have no copy, and why. A silent
+    /// success would make them, or their AI, believe the file is safe.
+    pub fn not_kept(
+        &self,
+        inputs: &[std::path::PathBuf],
+        report: &CaptureReport,
+    ) -> Result<Vec<String>> {
+        let mut notes = Vec::new();
+        if report.saved + report.unchanged >= inputs.len() {
+            return Ok(notes);
+        }
+        let paths = inputs
+            .iter()
+            .map(|path| self.repo.relative(path))
+            .collect::<Result<Vec<_>>>()?;
+        let tracked = self.repo.tracked(&paths)?;
+        for path in paths {
+            let full = self.repo.root.join(&path);
+            let meta = fs::symlink_metadata(&full).ok();
+            if meta.as_ref().is_some_and(fs::Metadata::is_dir) {
+                continue;
+            }
+            let reason = if self.denied(&path) {
+                "its name looks like it holds passwords or keys".to_owned()
+            } else if !tracked.contains(&path) {
+                match meta {
+                    None => "there is no such file".to_owned(),
+                    Some(_) => format!("Git does not track it yet; run `paradox track {path}`"),
+                }
+            } else if let Some(meta) = meta {
+                let start = File::open(&full).and_then(|file| {
+                    let mut start = Vec::new();
+                    file.take(8192).read_to_end(&mut start).map(|_| start)
+                });
+                if !meta.is_file() {
+                    "it is a link, not a normal file".to_owned()
+                } else if meta.len() > self.config.size_limit_bytes {
+                    "it is larger than the size limit".to_owned()
+                } else if start.is_ok_and(|start| start.contains(&0)) {
+                    "it is not a text file".to_owned()
+                } else if inputs.len() == 1 {
+                    "it changed or could not be read just now; run this again".to_owned()
+                } else {
+                    continue;
+                }
+            } else {
+                continue;
+            };
+            notes.push(format!("{path} was not saved: {reason}"));
+        }
+        Ok(notes)
+    }
+
     /// Watch uses the ordinary locked capture path, including dedup and skips.
     pub fn capture_watch(
         &mut self,

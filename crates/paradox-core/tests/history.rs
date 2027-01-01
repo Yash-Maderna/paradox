@@ -781,3 +781,18 @@ fn a_renamed_file_keeps_its_own_commit_times() {
         b"committed later\n"
     );
 }
+
+#[test]
+fn going_back_to_the_last_commit_gives_the_line_endings_git_would_give() {
+    let root = fixture();
+    git(root.path(), &["config", "core.autocrlf", "true"]);
+    fs::write(root.path().join("a.ts"), b"changed\r\n").unwrap();
+    let mut store = open(root.path());
+    store.rewind_file(Path::new("a.ts"), "HEAD").unwrap();
+    assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"base a\r\n");
+    store.rewind_file(Path::new("a.ts"), "undo").unwrap();
+    assert_eq!(
+        fs::read(root.path().join("a.ts")).unwrap(),
+        b"changed\r\n"
+    );
+}

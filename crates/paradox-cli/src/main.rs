@@ -80,7 +80,12 @@ fn capture(args: &[OsString], index: usize) {
             eprintln!("capture profile: opened {:?}", started.elapsed());
         }
         if !options.files.is_empty() || (!options.gc && !options.stats) {
-            let _ = store.capture(&options.files)?;
+            let report = store.capture(&options.files)?;
+            if !options.files.is_empty() {
+                for note in store.not_kept(&options.files, &report)? {
+                    eprintln!("paradox loop: {note}");
+                }
+            }
         }
         if options.gc {
             store.purge()?;
@@ -108,6 +113,7 @@ fn capture(args: &[OsString], index: usize) {
         eprintln!("capture profile: finished {:?}", started.elapsed());
     }
     if let Err(error) = result {
+        eprintln!("paradox loop: nothing was saved: {error:#}");
         paradox_core::store::log_at(&log_root, &format!("{error:#}"));
     }
 }
@@ -121,7 +127,23 @@ fn capture(args: &[OsString], index: usize) {
 )]
 struct Help {}
 
+/// Leave quietly when the reader of our output is gone, as in `loops x | head`.
+fn exit_quietly_without_a_reader() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if info
+            .payload()
+            .downcast_ref::<String>()
+            .is_some_and(|text| text.starts_with("failed printing to stdout"))
+        {
+            std::process::exit(141);
+        }
+        usual(info);
+    }));
+}
+
 fn main() {
+    exit_quietly_without_a_reader();
     // Raw OS argv routing comes first. Clap is constructed only for owned help;
     // pass-through never initializes a store, configuration, or logging.
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();

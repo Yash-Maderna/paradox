@@ -579,10 +579,16 @@ impl LoopStore {
                     size <= self.config.size_limit_bytes,
                     "Git version exceeds the loop size limit"
                 );
-                let output = self.repo.git(&["cat-file", "blob", oid])?;
+                // The form Git itself would check out: line endings and filters.
+                let output = self.repo.git(&[
+                    "cat-file",
+                    "--filters",
+                    &format!("--path={path}"),
+                    oid,
+                ])?;
                 ensure!(
-                    output.stdout.len() as u64 == size,
-                    "Git object size changed"
+                    output.stdout.len() as u64 <= self.config.size_limit_bytes,
+                    "Git version exceeds the loop size limit"
                 );
                 Ok(output.stdout)
             }
