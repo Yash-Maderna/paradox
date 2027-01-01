@@ -12,8 +12,8 @@ jobs:
           set -e
           cargo update -p serde_json --precise 1.0.158
           cargo update -p url --precise 2.5.9
-          cargo update -p zstd --precise 0.13.6
-          cargo update -p zstd-safe --precise 7.4.2
+          cargo update -p zstd --precise 0.13.5
+          cargo update -p zstd-safe --precise 7.4.1
           cargo update -p zstd-sys --precise 2.1.3+zstd.1.5.7
           git diff --binary > small.patch
           git add Cargo.lock
