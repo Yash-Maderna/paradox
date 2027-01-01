@@ -76,7 +76,8 @@ pub fn marker<'a>(path: &Path, bytes: &'a [u8]) -> Option<&'a str> {
 
 pub fn label(path: &Path, current: &[u8], previous: &[u8]) -> (String, bool) {
     if message_line(current) != message_line(previous)
-        && let Some(value) = marker(path, current)
+        && let line = String::from_utf8_lossy(message_line(current))
+        && let Some(value) = marker(path, line.as_bytes())
         && !value.is_empty()
     {
         return (value.into(), false);

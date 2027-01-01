@@ -19,6 +19,8 @@ pub struct LoopStore {
     denylist: GlobSet,
     pending_stats: Vec<(String, (i64, u64))>,
     checked_dirs: HashSet<std::path::PathBuf>,
+    /// Copies written by the capture that runs now, with their charged size.
+    fresh: HashMap<String, u64>,
     pub(crate) _lock: File,
 }
 impl Drop for LoopStore {
@@ -269,6 +271,7 @@ impl LoopStore {
             denylist,
             pending_stats: Vec::new(),
             checked_dirs: HashSet::new(),
+            fresh: HashMap::new(),
             _lock: lock,
         };
         if let Err(error) = crate::moved::adopt(&store) {
@@ -289,7 +292,7 @@ impl LoopStore {
     }
 
     pub fn loops(&self, path: &str) -> Result<Vec<Loop>> {
-        let mut statement = self.index.prepare("SELECT id,path,blob_hash,ts,message,auto_label,head_sha,pinned,size,kind,deleted,mode FROM loops WHERE worktree=?1 AND (path=?2 OR id IN (SELECT id FROM loop_names WHERE path=?2)) ORDER BY ts DESC,id DESC")?;
+        let mut statement = self.index.prepare("SELECT id,path,blob_hash,ts,message,auto_label,head_sha,pinned,size,kind,deleted,mode FROM loops WHERE worktree=?1 AND (path=?2 OR id IN (SELECT id FROM loop_names WHERE path=?2)) ORDER BY id DESC")?;
         Ok(statement
             .query_map(params![self.repo.worktree, path], |r| {
                 Ok(Loop {
@@ -519,6 +522,7 @@ impl LoopStore {
             self.index.execute_batch("PRAGMA synchronous=NORMAL;")?;
         }
         let result = self.capture_files(inputs, message);
+        self.fresh.clear();
         if several {
             self.index.execute_batch("PRAGMA synchronous=FULL;")?;
         }
@@ -531,7 +535,8 @@ impl LoopStore {
 
     /// Writing a copy waits for the disk. Several at once share that wait. What
     /// fails here is simply done again, one by one, by the ordinary pass.
-    fn write_ahead(&self, files: &[(String, fs::Metadata)]) {
+    fn write_ahead(&mut self, files: &[(String, fs::Metadata)]) {
+        let fresh = std::sync::Mutex::new(HashMap::new());
         let next = std::sync::atomic::AtomicUsize::new(0);
         let (root, blobs, limit) = (&self.repo.root, &self.blobs, self.config.size_limit_bytes);
         std::thread::scope(|scope| {
@@ -548,12 +553,17 @@ impl LoopStore {
                             && !bytes.iter().take(8192).any(|byte| *byte == 0)
                         {
                             let hash = blake3::hash(&bytes).to_hex().to_string();
-                            let _ = blobs.put(&hash, &bytes);
+                            if let Ok(size) = blobs.put(&hash, &bytes)
+                                && let Ok(mut fresh) = fresh.lock()
+                            {
+                                fresh.insert(hash, size);
+                            }
                         }
                     }
                 });
             }
         });
+        self.fresh = fresh.into_inner().unwrap_or_default();
     }
 
     fn capture_files(
@@ -725,7 +735,7 @@ impl LoopStore {
         Ok(self
             .index
             .query_row(
-                "SELECT blob_hash,deleted,EXISTS(SELECT 1 FROM meta WHERE key='restored/'||loops.id) FROM loops WHERE worktree=?1 AND path=?2 ORDER BY ts DESC,id DESC LIMIT 1",
+                "SELECT blob_hash,deleted,EXISTS(SELECT 1 FROM meta WHERE key='restored/'||loops.id) FROM loops WHERE worktree=?1 AND path=?2 ORDER BY +id DESC LIMIT 1",
                 params![self.repo.worktree, path],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -871,7 +881,11 @@ impl LoopStore {
         let stored_size = if deleted {
             0
         } else {
-            i64::try_from(self.blobs.put(hash, bytes)?)?
+            // Just written and flushed by this very capture, under the same lock.
+            i64::try_from(match self.fresh.get(hash) {
+                Some(size) => *size,
+                None => self.blobs.put(hash, bytes)?,
+            })?
         };
         crate::fault("after_blob");
         self.index.execute_batch("BEGIN IMMEDIATE")?;
@@ -925,6 +939,7 @@ impl LoopStore {
                         .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
                 }
                 for hash in deleted {
+                    self.fresh.remove(&hash);
                     self.blobs.delete(&hash)?;
                 }
                 if compact {
@@ -940,6 +955,7 @@ impl LoopStore {
                     [hash],
                     |r| r.get::<_, bool>(0),
                 )? {
+                    self.fresh.remove(hash);
                     self.blobs.delete(hash)?;
                 }
                 Err(error)
@@ -1025,7 +1041,7 @@ impl LoopStore {
         let mut oldest = self
             .index
             .prepare(
-                "SELECT id,blob_hash FROM loops WHERE pinned=0 AND id NOT IN (SELECT MAX(id) FROM loops GROUP BY worktree,path) ORDER BY ts,id",
+                "SELECT id,blob_hash FROM loops WHERE pinned=0 AND id NOT IN (SELECT MAX(id) FROM loops GROUP BY worktree,path) ORDER BY id",
             )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<(i64, String)>>>()?

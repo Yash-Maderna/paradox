@@ -347,3 +347,31 @@ fn the_hook_without_its_program_knows_notes_from_real_text() {
         }
     }
 }
+
+#[test]
+fn uninstalling_takes_away_the_lists_it_made_but_nothing_else() {
+    let root = started(&[]);
+    let root = root.path();
+    fs::create_dir(root.join(".vscode")).unwrap();
+    let settings = "{\n  // mine\n  \"editor.tabSize\": 2\n}\n";
+    fs::write(root.join(".vscode/settings.json"), settings).unwrap();
+    let empty = "{\n  \"recommendations\": []\n}\n";
+    fs::write(root.join(".vscode/extensions.json"), empty).unwrap();
+    ok(px(root, &["init"]));
+    ok(px(root, &["init"]));
+    assert!(root.join(".claude/settings.json").exists());
+    ok(px(root, &["init", "--uninstall"]));
+    let after = fs::read_to_string(root.join(".vscode/settings.json")).unwrap();
+    assert!(after.contains("// mine") && after.contains("tabSize"));
+    assert!(!after.contains("runonsave"), "{after}");
+    let after = fs::read_to_string(root.join(".vscode/extensions.json")).unwrap();
+    assert!(after.contains("\"recommendations\""), "{after}");
+    assert!(!root.join(".claude/settings.json").exists());
+}
+
+#[test]
+fn a_commit_option_without_its_value_ends_like_git() {
+    let root = started(&[]);
+    let output = px(root.path(), &["commit", "-m"]);
+    assert_eq!(output.status.code(), Some(129));
+}

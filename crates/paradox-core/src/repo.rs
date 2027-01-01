@@ -385,6 +385,31 @@ impl Repo {
         rename_records(&output.stdout)
     }
 
+    /// Renames that were committed since `seen`, a commit this branch grew from.
+    /// Another branch is none of that: its files keep their own copies.
+    pub(crate) fn committed_renames(&self, seen: &str) -> Result<Vec<(String, String)>> {
+        let grown = self
+            .background(&["merge-base", "--is-ancestor", seen, &self.head])
+            .output()?;
+        if !grown.status.success() {
+            return Ok(Vec::new());
+        }
+        let output = self.git_offline(&[
+            "diff",
+            "--name-status",
+            "-z",
+            "--find-renames",
+            "--diff-filter=R",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            seen,
+            &self.head,
+            "--",
+        ])?;
+        rename_records(&output.stdout)
+    }
+
     pub fn previous_path(&self, path: &str, commit: &str) -> Result<String> {
         let mut path = path.to_owned();
         for (old, new) in self.staged_renames()? {

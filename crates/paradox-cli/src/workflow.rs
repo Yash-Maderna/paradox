@@ -296,7 +296,10 @@ pub fn commit(args: &[OsString], index: usize, file: Option<usize>) -> Result<i3
             needs_value
         }) {
             i += 1;
-            let value = args.get(i).context("commit option requires a value")?;
+            let Some(value) = args.get(i) else {
+                eprintln!("paradox: commit option requires a value: {text}");
+                return Ok(129); // As Git does.
+            };
             commit_args.push(value.clone());
             if text == "--pathspec-from-file" {
                 if value == "-" {
@@ -346,4 +349,22 @@ fn pathspec_stdin() -> Result<tempfile::NamedTempFile> {
     std::io::copy(&mut std::io::stdin().lock(), &mut file)?;
     file.as_file().sync_all()?;
     Ok(file)
+}
+
+/// Git can pick what a continued rebase commits before any hook runs, so a
+/// private note has to be found here. The browser page makes the same check.
+pub fn note_in_rebase(args: &[OsString]) -> Option<String> {
+    let index = paradox_cli::dispatch::git_subcommand_index(args)?;
+    if args[index] != "rebase" || !args[index + 1..].iter().any(|arg| arg == "--continue") {
+        return None;
+    }
+    // Whatever is wrong with the project, Git itself says it better.
+    let repo = Repo::discover(&args[..index]).ok()?;
+    let notes = paradox_core::commit::staged_marker_paths(&repo).ok()?;
+    (!notes.is_empty()).then(|| {
+        format!(
+            "the rebase was not continued: a private note is staged in {}. Remove that line, stage the file again and continue.",
+            notes.join(", ")
+        )
+    })
 }

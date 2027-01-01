@@ -1066,3 +1066,18 @@ fn a_lost_event_is_found_when_a_neighbour_changes() {
     assert_eq!(store(root).loops("src/1.ts").unwrap().len(), 1);
     watch.stop();
 }
+
+#[test]
+fn a_damaged_status_file_is_written_anew() {
+    let temp = fixture(1);
+    let root = temp.path();
+    let mut watch = Session::start(root);
+    fs::write(root.join(".git/paradox/watch.json"), "{ broken").unwrap();
+    wait_for(|| {
+        command(root, env!("CARGO_BIN_EXE_paradox"))
+            .args(["watch", "--status"])
+            .output()
+            .is_ok_and(|output| output.stdout.starts_with(b"running pid="))
+    });
+    watch.stop();
+}
