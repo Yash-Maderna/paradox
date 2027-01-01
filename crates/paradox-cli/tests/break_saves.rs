@@ -364,7 +364,11 @@ fn a_commit_without_copies_says_so() {
     let root = started(&[("a.ts", "base\n")]);
     let root = root.path();
     ok(px(root, &["loop"]));
-    fs::write(root.join(".git/paradox/index.sqlite3"), "broken".repeat(900)).unwrap();
+    fs::write(
+        root.join(".git/paradox/index.sqlite3"),
+        "broken".repeat(900),
+    )
+    .unwrap();
     fs::write(root.join("a.ts"), "next\n").unwrap();
     let done = px(root, &["commit", "-m", "next"]);
     assert!(
@@ -395,4 +399,15 @@ fn many_changed_files_are_all_kept_by_one_look() {
         let name = format!("{number}.ts");
         assert_eq!(text(root, &name), format!("new {number}\n"));
     }
+}
+
+#[test]
+fn an_empty_list_says_why_and_a_deletion_is_called_so() {
+    let root = started(&[("a.ts", "base\n")]);
+    let root = root.path();
+    fs::write(root.join("new.ts"), "text\n").unwrap();
+    assert!(errors(&px(root, &["loops", "new.ts"])).contains("paradox track new.ts"));
+    assert_eq!(errors(&px(root, &["loops", "a.ts"])), "");
+    assert!(errors(&px(root, &["rewind", "b.ts", "1"])).contains("there is no file"));
+    assert!(errors(&px(root, &["watch", "--status"])).contains("watch --background"));
 }

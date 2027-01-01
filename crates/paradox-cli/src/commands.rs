@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use paradox_core::history::{absolute_time, clock_time, relative_time};
 use paradox_core::repo::Repo;
-use paradox_core::store::LoopStore;
+use paradox_core::store::{CaptureReport, LoopStore};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
@@ -42,7 +42,7 @@ struct CompareArgs {
 }
 
 #[derive(Parser)]
-#[command(about = "Restore a file with an undoable safety loop, or preview a batch")]
+#[command(about = "Put one file back to an earlier version, or all tracked files back to a time")]
 struct RewindArgs {
     /// The file
     file: Option<PathBuf>,
@@ -197,17 +197,32 @@ fn print_loops(store: LoopStore, path: &str) -> Result<()> {
         }
     };
     if store.repo.head.is_empty() {
-        writeln!(text, "HEAD  no commit (file absent)")?;
+        writeln!(text, "HEAD  no commit yet")?;
     } else {
         writeln!(
             text,
             "HEAD  {}  committed baseline{}",
             absolute_time(head.ts),
-            if head.deleted { " (file absent)" } else { "" }
+            if head.deleted { " (without this file)" } else { "" }
         )?;
     }
+    // A list that stays empty must not look like a file that is looked after.
+    let full = store.repo.root.join(path);
+    let notes = if std::fs::symlink_metadata(&full).is_ok() {
+        store
+            .not_kept(&[full], &CaptureReport::default())?
+            .into_iter()
+            // Such a file simply did not change since the last commit.
+            .filter(|note| !note.contains("just now"))
+            .collect()
+    } else {
+        Vec::new()
+    };
     drop(store);
     print!("{text}");
+    for note in notes {
+        eprintln!("paradox loops: {note}");
+    }
     Ok(())
 }
 
@@ -340,10 +355,22 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
                 // the user. Targets are validated again on confirmation.
                 drop(store);
                 println!(
-                    "Dry run: {} file(s) to {}",
-                    preview.plans.len(),
-                    absolute_time(at)
+                    "Going back to {} changes {} file(s)",
+                    absolute_time(at),
+                    preview.plans.len()
                 );
+                let gone: std::collections::HashSet<_> = preview
+                    .plans
+                    .iter()
+                    .filter(|plan| plan.version.deleted)
+                    .map(|plan| plan.path.clone())
+                    .collect();
+                if !gone.is_empty() {
+                    println!(
+                        "{} of them did not exist then and will be deleted",
+                        gone.len()
+                    );
+                }
                 for plan in &preview.plans {
                     println!(
                         "  {} {:?} -> {}",
@@ -377,20 +404,25 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
                     return Ok(());
                 }
                 if !options.yes {
-                    print!("Apply these file changes? Type yes: ");
+                    print!("Change these files? Type the whole word yes: ");
                     io::stdout().flush()?;
                     let mut answer = String::new();
                     io::stdin().read_line(&mut answer)?;
                     ensure!(
                         answer.trim() == "yes",
-                        "rewind cancelled; no working files changed"
+                        "the answer was not \"yes\", so no files were changed"
                     );
                 }
                 let mut store = open(args, index)?;
                 let done = store.apply_rewinds(&preview.plans)?;
                 drop(store);
                 for (path, _) in done {
-                    println!("Rewound {path:?}");
+                    let what = if gone.contains(&path) {
+                        "Deleted"
+                    } else {
+                        "Rewound"
+                    };
+                    println!("{what} {path:?}");
                 }
                 println!("To undo one: paradox rewind FILE undo");
             } else {
@@ -403,7 +435,11 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
                 let mut store = open(args, index)?;
                 let full = store.repo.root.join(store.repo.relative(&file)?);
                 let before = std::fs::read(&full).ok();
-                store.rewind_file(&file, &version)?;
+                if let Err(error) = store.rewind_file(&file, &version) {
+                    // A wrong name is the better reason than a wrong number.
+                    known(&store, &store.repo.relative(&file)?)?;
+                    return Err(error);
+                }
                 if std::fs::read(&full).ok() == before {
                     println!("{file:?} already was like that; nothing changed");
                 } else {

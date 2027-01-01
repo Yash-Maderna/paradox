@@ -526,15 +526,17 @@ impl Repo {
     pub(crate) fn hidden(&self) -> Result<Vec<String>> {
         let output = self.git(&["ls-files", "--cached", "-v", "-z"])?;
         let mut hidden = self.filtered()?;
-        hidden.extend(output
-            .stdout
-            .split(|byte| *byte == 0)
-            .filter(|line| {
-                line.first()
-                    .is_some_and(|mark| mark.is_ascii_lowercase() || *mark == b'S')
-            })
-            .filter_map(|line| std::str::from_utf8(line.get(2..)?).ok())
-            .map(str::to_owned));
+        hidden.extend(
+            output
+                .stdout
+                .split(|byte| *byte == 0)
+                .filter(|line| {
+                    line.first()
+                        .is_some_and(|mark| mark.is_ascii_lowercase() || *mark == b'S')
+                })
+                .filter_map(|line| std::str::from_utf8(line.get(2..)?).ok())
+                .map(str::to_owned),
+        );
         Ok(hidden)
     }
 
