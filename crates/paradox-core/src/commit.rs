@@ -16,9 +16,12 @@ pub enum StagePolicy {
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct CommandRecord {
+    #[serde(serialize_with = "crate::address::many")]
     pub argv: Vec<String>,
     pub exit_code: i32,
+    #[serde(serialize_with = "crate::address::one")]
     pub stdout: String,
+    #[serde(serialize_with = "crate::address::one")]
     pub stderr: String,
 }
 

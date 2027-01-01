@@ -1,5 +1,5 @@
 use super::{fields, text};
-use crate::{repo::Repo, ui_git::Git};
+use crate::{address::hide_passwords, repo::Repo, ui_git::Git};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
@@ -60,7 +60,7 @@ pub fn state(repo: Repo) -> Result<Value> {
     for name in text(&names).lines() {
         let fetch = git.checked(&["remote", "get-url", name], None)?;
         let push = git.checked(&["remote", "get-url", "--push", name], None)?;
-        remotes.push(json!({"name":name,"fetch_url":text(&fetch).trim_end(),"push_url":text(&push).trim_end()}));
+        remotes.push(json!({"name":name,"fetch_url":hide_passwords(text(&fetch).trim_end()),"push_url":hide_passwords(text(&push).trim_end())}));
     }
     let root = &git.repo.git_dir;
     let operation = if root.join("rebase-merge").is_dir() || root.join("rebase-apply").is_dir() {

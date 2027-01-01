@@ -118,7 +118,11 @@ pub fn run(args: &[OsString], index: usize) -> i32 {
                 let _ = error.print();
                 error.exit_code()
             } else {
-                eprintln!("paradox {}: {error:#}", args[index].to_string_lossy());
+                eprintln!(
+                    "paradox {}: {}",
+                    args[index].to_string_lossy(),
+                    paradox_core::address::hide_passwords(&format!("{error:#}"))
+                );
                 1
             }
         }

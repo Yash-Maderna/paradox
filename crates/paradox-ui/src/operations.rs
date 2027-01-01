@@ -1,6 +1,7 @@
 //! Session-owned Git jobs and bounded, reconnectable progress transcripts.
 use anyhow::{Result, bail, ensure};
 use axum::response::sse::Event;
+use paradox_core::address::hide_passwords;
 use paradox_core::{
     repo::Repo,
     ui_actions::{self, Action, Cancellation, Plan},
@@ -277,7 +278,7 @@ impl Operations {
                 }
                 Err(error) => {
                     let action = error.downcast_ref::<paradox_core::ui_git::ActionError>();
-                    operation.emit(json!({"type":"completed", "ok":false, "error":error.to_string(), "code":action.map(|error| error.code).unwrap_or("operation_failed"), "commands":action.map(|error| &error.commands)}), true);
+                    operation.emit(json!({"type":"completed", "ok":false, "error":hide_passwords(&error.to_string()), "code":action.map(|error| error.code).unwrap_or("operation_failed"), "commands":action.map(|error| &error.commands)}), true);
                 }
             }
         });

@@ -10,7 +10,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response, Sse, sse::KeepAlive},
     routing::{get, post},
 };
-use paradox_core::{repo::Repo, ui_actions, ui_git, ui_loops};
+use paradox_core::{address::hide_passwords, repo::Repo, ui_actions, ui_git, ui_loops};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -64,7 +64,7 @@ type App = Arc<Shared>;
 fn failure(status: StatusCode, code: &str, error: impl ToString) -> Response {
     (
         status,
-        Json(json!({"error":error.to_string(), "code":code, "commands":[]})),
+        Json(json!({"error":hide_passwords(&error.to_string()), "code":code, "commands":[]})),
     )
         .into_response()
 }
@@ -153,7 +153,7 @@ where
                     } else {
                         StatusCode::UNPROCESSABLE_ENTITY
                     };
-                (status, Json(json!({"error":action.message,"code":action.code,"commands":action.commands}))).into_response()
+                (status, Json(json!({"error":hide_passwords(&action.message),"code":action.code,"commands":action.commands}))).into_response()
             } else {
                 failure(StatusCode::BAD_REQUEST, "invalid_request", error)
             }
