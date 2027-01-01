@@ -37,7 +37,9 @@ pub enum ProgressEvent {
         #[serde(serialize_with = "crate::address::one")]
         text: String,
     },
-    Exit { exit_code: i32 },
+    Exit {
+        exit_code: i32,
+    },
 }
 
 #[cfg(unix)]

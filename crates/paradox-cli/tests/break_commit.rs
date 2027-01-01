@@ -550,7 +550,12 @@ fn a_copy_of_a_project_with_its_settings_is_known_as_set_up() {
     let copy = place.path().join("copy");
     git(
         root,
-        &["clone", "-q", root.to_str().unwrap(), copy.to_str().unwrap()],
+        &[
+            "clone",
+            "-q",
+            root.to_str().unwrap(),
+            copy.to_str().unwrap(),
+        ],
     );
     ok(px(&copy, &["init"]));
     let repo = Repo::discover(&["-C".into(), copy.as_os_str().to_owned()]).unwrap();

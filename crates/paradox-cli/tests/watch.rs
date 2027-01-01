@@ -1114,9 +1114,8 @@ fn a_background_session_survives_the_folder_it_was_started_in() {
     git(root, &["add", "later.ts"]);
     std::thread::sleep(Duration::from_millis(1500));
     fs::write(root.join("later.ts"), "changed\n").unwrap();
-    let repo = || {
-        paradox_core::repo::Repo::discover(&["-C".into(), root.as_os_str().to_owned()]).unwrap()
-    };
+    let repo =
+        || paradox_core::repo::Repo::discover(&["-C".into(), root.as_os_str().to_owned()]).unwrap();
     let started = std::time::Instant::now();
     let mut saved = false;
     while !saved && started.elapsed().as_secs() < 60 {
