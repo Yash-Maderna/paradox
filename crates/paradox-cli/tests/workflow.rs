@@ -270,3 +270,52 @@ fn ai_hook_payload_creates_a_save_loop_and_deduplicates_repeated_edits() {
     assert_eq!(loops[0].message, "AI edit");
     assert_eq!(loops[0].kind, "save");
 }
+
+#[test]
+fn a_moved_program_does_not_block_git_commit_but_still_keeps_message_lines_out() {
+    let temp = fixture();
+    let root = temp.path();
+    let programs = tempfile::tempdir().unwrap();
+    let name = if cfg!(windows) {
+        "paradox.exe"
+    } else {
+        "paradox"
+    };
+    let first = programs.path().join("first place").join(name);
+    fs::create_dir(first.parent().unwrap()).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_paradox"), &first).unwrap();
+    ok(command(root, first.to_str().unwrap())
+        .arg("init")
+        .output()
+        .unwrap());
+    let moved = programs.path().join("second place");
+    fs::create_dir(&moved).unwrap();
+    fs::rename(&first, moved.join(name)).unwrap();
+    let commit = |on_path: bool, text: &str| {
+        fs::write(root.join("a.ts"), text).unwrap();
+        git(root, &["add", "a.ts"]);
+        // Cargo can put its own build folder, with a paradox in it, on PATH.
+        let path = std::env::var_os("PATH").unwrap();
+        let others = std::env::split_paths(&path).filter(|folder| !folder.join(name).exists());
+        let all = on_path.then(|| moved.clone()).into_iter().chain(others);
+        let mut command = command(root, "git");
+        command.env("PATH", std::env::join_paths(all).unwrap());
+        command.args(["commit", "-qm", "test"]).output().unwrap()
+    };
+    let committed = || git(root, &["show", "HEAD:a.ts"]);
+
+    let gone = commit(false, "plain change\nsecond\n-->\n");
+    assert!(
+        String::from_utf8_lossy(&gone.stderr).contains("saves are not being kept"),
+        "{gone:?}"
+    );
+    ok(gone);
+    assert_eq!(committed(), "plain change\nsecond\n-->\n");
+
+    let blocked = commit(false, "//> private note\nbody\n");
+    assert!(!blocked.status.success());
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("Nothing was committed"));
+
+    ok(commit(true, "//> private note\nbody\n"));
+    assert_eq!(committed(), "body\n");
+}
