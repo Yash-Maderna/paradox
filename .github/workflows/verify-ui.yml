@@ -36,6 +36,21 @@ jobs:
       - run: cargo test --workspace --locked --features paradox-cli/fault-injection --no-fail-fast
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
         if: always()
+      - name: The watcher again and again, two runs at a time
+        if: always()
+        shell: bash
+        run: |
+          cargo test -q --locked -p paradox-cli --features fault-injection --test watch --no-run
+          failed=0
+          for round in 1 2 3 4 5 6; do
+            pids=()
+            for n in 1 2; do
+              cargo test --locked -p paradox-cli --features fault-injection --test watch > watch-$round-$n.txt 2>&1 & pids+=($!)
+            done
+            for pid in "${pids[@]}"; do wait $pid || failed=1; done
+          done
+          for f in watch-*.txt; do echo "##### $f"; grep -E "FAILED|panicked|timed out|left:|right:|test result" $f; done
+          exit $failed
   stress:
     needs: quick
     strategy:
