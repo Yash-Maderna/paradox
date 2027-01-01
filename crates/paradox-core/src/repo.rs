@@ -91,6 +91,10 @@ impl Repo {
             String::from_utf8_lossy(&output.stderr).trim()
         );
         ensure!(
+            !lines[0].starts_with("--path-format"),
+            "Paradox needs Git 2.31 or newer"
+        );
+        ensure!(
             matches!(lines.len(), 4 | 5),
             "loops require unambiguous Git repository paths without line breaks"
         );

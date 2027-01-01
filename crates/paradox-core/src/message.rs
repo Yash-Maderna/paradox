@@ -1,12 +1,11 @@
 use similar::{ChangeTag, TextDiff};
 use std::path::Path;
 
-/// Where the first line ends. Very old Mac files have only carriage returns.
+/// Where the first line ends. In very old Mac files a carriage return alone
+/// ends a line.
 fn line_end(bytes: &[u8]) -> Option<usize> {
-    bytes
-        .iter()
-        .position(|b| *b == b'\n')
-        .or_else(|| bytes.iter().position(|b| *b == b'\r'))
+    let at = bytes.iter().position(|b| matches!(b, b'\n' | b'\r'))?;
+    Some(at + usize::from(bytes[at..].starts_with(b"\r\n")))
 }
 
 const BOM: &[u8] = b"\xef\xbb\xbf";

@@ -143,6 +143,24 @@ pub fn init(args: &[OsString], index: usize) -> Result<i32> {
                 && String::from_utf8_lossy(&answer.stderr).contains("not a git repository"),
             "{error:#}"
         );
+        // Git says the same about a damaged project, or one whose main part is
+        // out of reach.
+        let mut folder = std::env::current_dir()?;
+        let mut options = globals.iter();
+        while let Some(option) = options.next() {
+            if option == "-C"
+                && let Some(next) = options.next()
+            {
+                folder.push(next);
+            }
+        }
+        if let Some(broken) = folder.ancestors().find(|folder| folder.join(".git").exists()) {
+            anyhow::bail!(
+                "nothing was set up: {} already belongs to a Git project that Git cannot open. Git says: {}",
+                broken.display(),
+                String::from_utf8_lossy(&answer.stderr).trim()
+            );
+        }
     }
     if !rest.is_empty() || Repo::discover(&globals).is_err() {
         ensure!(!uninstall, "uninstall requires an existing repository");
