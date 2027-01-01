@@ -66,7 +66,7 @@ pub(crate) fn adopt(store: &LoopStore) -> Result<()> {
         if let Some(old) = &previous {
             store.index.execute(
                 "UPDATE OR REPLACE meta SET key='alias/'||?1||substr(key,?3) WHERE substr(key,1,?3-1)='alias/'||?2",
-                params![repo.worktree, old, 7 + old.len()],
+                params![repo.worktree, old, i64::try_from(7 + old.len())?],
             )?;
         }
         store.index.execute(

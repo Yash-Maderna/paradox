@@ -76,12 +76,13 @@ fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<File> {
 /// Swap two files in one step, so a save made at that very moment is not lost.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
-    use std::ffi::{CString, c_char, c_int, c_uint};
+    use std::ffi::{CString, c_int, c_uint};
     use std::os::unix::ffi::OsStrExt;
     let a = CString::new(a.as_os_str().as_bytes())?;
     let b = CString::new(b.as_os_str().as_bytes())?;
     #[cfg(target_os = "macos")]
     let result = {
+        use std::ffi::c_char;
         unsafe extern "C" {
             fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int;
         }
