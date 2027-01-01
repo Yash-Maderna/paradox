@@ -6,14 +6,14 @@ import type { Comparison, FileVersions, LoopOverview, LoopsApi } from './types'
 
 const CodeDiff = lazy(() => import('./MonacoDiff'))
 
-type Props = { api: LoopsApi; overview: LoopOverview | null; busy: boolean; theme: 'light' | 'dark'; onBusy: (busy: boolean) => void; onChanged: () => void; report: (reason: unknown) => void }
+type Props = { api: LoopsApi; overview: LoopOverview | null; busy: boolean; theme: 'light' | 'dark'; onBusy: (busy: boolean) => void; onChanged: () => void; report: (reason: unknown) => void; remembered?: { current: string | null } }
 type Shown = { key: string; value: Comparison }
 type Asked = { path: string; point: TimelinePoint }
 type Done = { path: string; text: string; undo?: string }
 
-export function GoBack({ api, overview, busy, theme, onBusy, onChanged, report }: Props) {
+export function GoBack({ api, overview, busy, theme, onBusy, onChanged, report, remembered }: Props) {
   const [search, setSearch] = useState('')
-  const [chosen, setChosen] = useState<string | null>(null)
+  const [chosen, setChosen] = useState<string | null>(() => remembered?.current ?? null)
   const [picked, setPicked] = useState<{ path: string; version: string } | null>(null)
   const [against, setAgainst] = useState<{ path: string; version: string } | null>(null)
   const [history, setHistory] = useState<FileVersions | null>(null)
@@ -53,6 +53,8 @@ export function GoBack({ api, overview, busy, theme, onBusy, onChanged, report }
     )).catch(reason => { if (!controller.signal.aborted) report(reason) })
     return () => controller.abort()
   }, [api, path, version, other, key, overview, report])
+  // Another tab in between must not lose the place.
+  useEffect(() => { if (remembered) remembered.current = chosen }, [remembered, chosen])
   const loaded = ready?.path
   useEffect(() => { if (scroll.current) scroll.current.scrollLeft = scroll.current.scrollWidth }, [loaded])
 
