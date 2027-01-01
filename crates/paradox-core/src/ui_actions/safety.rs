@@ -413,8 +413,8 @@ fn exact_losses(
             }
             commit_losses(git, &old, None, Some(&reference), losses)?;
             hints.push(format!(
-                "Restore exact branch with argv {}",
-                json!(["git", "update-ref", reference, old])
+                "To get the branch back: git update-ref {} {old}",
+                crate::setup::typed(&reference)
             ));
         }
         Action::TagDelete { name } => {
@@ -447,8 +447,8 @@ fn exact_losses(
                 )?;
             }
             hints.push(format!(
-                "Restore the original annotated/lightweight tag with argv {}",
-                json!(["git", "update-ref", reference, old])
+                "To get the tag back: git update-ref {} {old}",
+                crate::setup::typed(&reference)
             ));
         }
         Action::Reset { target, mode } => {
@@ -529,15 +529,7 @@ pub fn preview(repo: Repo, action: Action) -> Result<Plan> {
     let fingerprint = fingerprint(&mut git, &paths)?;
     let destructive = destructive(&action);
     let config = Config::load(&git.repo.store)?;
-    let mut builder = globset::GlobSetBuilder::new();
-    for pattern in &config.secrets_denylist {
-        builder.add(
-            globset::GlobBuilder::new(pattern)
-                .literal_separator(true)
-                .build()?,
-        );
-    }
-    let denied = builder.build()?;
+    let denied = config.denylist()?;
     let mut safety = Vec::new();
     let mut skipped = Vec::new();
     let mut losses = Vec::new();

@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use globset::GlobSet;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -19,6 +19,10 @@ pub struct LoopStore {
     denylist: GlobSet,
     pending_stats: Vec<(String, (i64, u64))>,
     checked_dirs: HashSet<std::path::PathBuf>,
+    /// Copies written by the capture that runs now, with their charged size.
+    fresh: HashMap<String, u64>,
+    /// Files that a person or a program named one by one.
+    named: HashSet<String>,
     pub(crate) _lock: File,
 }
 impl Drop for LoopStore {
@@ -35,6 +39,8 @@ pub struct CaptureReport {
     pub hashed: usize,
     /// Files that could not be read just now, so trying again can help.
     pub missed: Vec<String>,
+    /// What went wrong with each of them.
+    pub reasons: Vec<(String, String)>,
 }
 
 pub struct WatchCapture {
@@ -91,6 +97,20 @@ pub(crate) fn stamp(meta: &fs::Metadata) -> Result<(i64, u64)> {
     Ok((time, meta.len()))
 }
 
+/// Changed within the last seconds, on a disk with coarse times.
+fn roughly_now(meta: &fs::Metadata) -> bool {
+    let Ok(time) = meta.modified() else {
+        return false;
+    };
+    let coarse = time
+        .duration_since(UNIX_EPOCH)
+        .is_ok_and(|time| time.subsec_nanos() % 10_000_000 == 0);
+    coarse
+        && time
+            .elapsed()
+            .map_or(true, |age| age < Duration::from_secs(3))
+}
+
 pub(crate) fn file_mode(meta: &fs::Metadata) -> Option<u32> {
     #[cfg(unix)]
     {
@@ -119,6 +139,25 @@ fn sql_size(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<u64> {
             Box::new(error),
         )
     })
+}
+
+/// The list of copies is gone but their contents are not. A new list does not
+/// know them and the next clean-up would delete them, so move them aside.
+fn keep_orphans(store: &Path) -> Result<()> {
+    let blobs = store.join("blobs");
+    reject_link(&blobs)?;
+    if !blobs.is_dir() || fs::read_dir(&blobs)?.next().is_none() {
+        return Ok(());
+    }
+    let aside = store.join(format!("blobs-kept-{}", now()?));
+    fs::rename(&blobs, &aside)?;
+    let message = format!(
+        "the list of saved versions was missing, so a new one was started; the old contents are kept in {}",
+        aside.display()
+    );
+    log_at(store, &message);
+    eprintln!("paradox: {message}");
+    Ok(())
 }
 
 impl LoopStore {
@@ -172,7 +211,16 @@ impl LoopStore {
             reject_link(&repo.store.join(file))?;
         }
         let index_path = repo.store.join("index.sqlite3");
-        let existing = fs::metadata(&index_path).is_ok_and(|m| m.len() > 0);
+        let existing = match fs::metadata(&index_path) {
+            Ok(meta) => meta.len() > 0,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => {
+                return Err(error).context("could not look at the list of saved versions");
+            }
+        };
+        if !existing {
+            keep_orphans(&repo.store)?;
+        }
         let index = Connection::open(index_path)?;
         index.busy_timeout(Duration::from_secs(5))?;
         let application: i64 = index.query_row("PRAGMA application_id", [], |r| r.get(0))?;
@@ -243,6 +291,15 @@ impl LoopStore {
             "CREATE TABLE IF NOT EXISTS loop_names(path TEXT NOT NULL,id INTEGER NOT NULL REFERENCES loops(id) ON DELETE CASCADE,at INTEGER NOT NULL,PRIMARY KEY(path,id)) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS loop_names_id ON loop_names(id);",
         )?;
+        // Before this was noted down, files with changes that Git was told to
+        // hide counted as unchanged. Look at them anew.
+        if !index.query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key='hidden_changes')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            index.execute_batch("BEGIN IMMEDIATE; DELETE FROM stat_cache WHERE last_hash=''; DELETE FROM meta WHERE key LIKE 'tracked_scan/%'; INSERT INTO meta VALUES('hidden_changes','1'); COMMIT;")?;
+        }
         // The exclusive repository lock proves any remaining operation leases
         // came from a terminated process. Permanent user pins are not in here.
         if index.query_row("SELECT EXISTS(SELECT 1 FROM operation_pins)", [], |row| {
@@ -250,16 +307,7 @@ impl LoopStore {
         })? {
             index.execute_batch("BEGIN IMMEDIATE; UPDATE loops SET pinned=0 WHERE id IN (SELECT id FROM operation_pins); DELETE FROM operation_pins; COMMIT;")?;
         }
-        let mut builder = GlobSetBuilder::new();
-        // Baseline secret protection cannot be disabled by replacing the config list.
-        for pattern in Config::default()
-            .secrets_denylist
-            .iter()
-            .chain(&config.secrets_denylist)
-        {
-            builder.add(GlobBuilder::new(pattern).case_insensitive(true).build()?);
-        }
-        let denylist = builder.build()?;
+        let denylist = config.denylist()?;
         let blobs = LocalStore::new(repo.store.join("blobs"), config.size_limit_bytes)?;
         let store = Self {
             repo,
@@ -269,6 +317,8 @@ impl LoopStore {
             denylist,
             pending_stats: Vec::new(),
             checked_dirs: HashSet::new(),
+            fresh: HashMap::new(),
+            named: HashSet::new(),
             _lock: lock,
         };
         if let Err(error) = crate::moved::adopt(&store) {
@@ -289,7 +339,7 @@ impl LoopStore {
     }
 
     pub fn loops(&self, path: &str) -> Result<Vec<Loop>> {
-        let mut statement = self.index.prepare("SELECT id,path,blob_hash,ts,message,auto_label,head_sha,pinned,size,kind,deleted,mode FROM loops WHERE worktree=?1 AND (path=?2 OR id IN (SELECT id FROM loop_names WHERE path=?2)) ORDER BY ts DESC,id DESC")?;
+        let mut statement = self.index.prepare("SELECT id,path,blob_hash,ts,message,auto_label,head_sha,pinned,size,kind,deleted,mode FROM loops WHERE worktree=?1 AND (path=?2 OR id IN (SELECT id FROM loop_names WHERE path=?2)) ORDER BY id DESC")?;
         Ok(statement
             .query_map(params![self.repo.worktree, path], |r| {
                 Ok(Loop {
@@ -322,6 +372,15 @@ impl LoopStore {
     }
 
     pub(crate) fn cache_write(&self, path: &str, state: (i64, u64), hash: &str) -> Result<()> {
+        // USB sticks and older Mac disks note times so roughly that the next
+        // save can look the same. Then remember a time that never fits, and the
+        // file is read again.
+        let mut state = state;
+        if let Ok(meta) = fs::symlink_metadata(self.repo.root.join(path))
+            && roughly_now(&meta)
+        {
+            state.0 ^= i64::MIN;
+        }
         self.index.execute("INSERT INTO stat_cache VALUES(?1,?2,?3,?4,?5) ON CONFLICT(worktree,path) DO UPDATE SET mtime_ns=excluded.mtime_ns,size=excluded.size,last_hash=excluded.last_hash",
             params![self.repo.worktree,path,state.0,i64::try_from(state.1)?,hash])?;
         Ok(())
@@ -330,7 +389,20 @@ impl LoopStore {
     /// Explicit files are checked against Git using literal pathspecs; no tree scan.
     /// An empty selection scans only Git's tracked set, never new directories.
     pub fn capture(&mut self, inputs: &[std::path::PathBuf]) -> Result<CaptureReport> {
-        self.capture_inner(inputs, None)
+        self.named = inputs
+            .iter()
+            .filter_map(|input| self.repo.relative(input).ok())
+            .collect();
+        let result = self.capture_inner(inputs, None);
+        self.named.clear();
+        result
+    }
+
+    /// What Git calls changed, and files it was told not to look at.
+    fn dirty(&self) -> Result<HashSet<String>> {
+        let mut dirty = self.repo.dirty()?;
+        dirty.extend(self.repo.hidden()?);
+        Ok(dirty)
     }
 
     /// Say which of the files named by a person have no copy, and why. A silent
@@ -340,7 +412,19 @@ impl LoopStore {
         inputs: &[std::path::PathBuf],
         report: &CaptureReport,
     ) -> Result<Vec<String>> {
-        let mut notes = Vec::new();
+        const SHOWN: usize = 5;
+        let mut notes: Vec<_> = report
+            .reasons
+            .iter()
+            .take(SHOWN)
+            .map(|(path, reason)| format!("{path} was not saved: {reason}"))
+            .collect();
+        if report.reasons.len() > SHOWN {
+            notes.push(format!(
+                "{} more files were not saved",
+                report.reasons.len() - SHOWN
+            ));
+        }
         // One folder stands for many files, so the numbers say nothing then.
         let folders = inputs.iter().any(|input| {
             let path = self.repo.root.join(&self.repo.prefix).join(input);
@@ -355,8 +439,24 @@ impl LoopStore {
             .collect::<Result<Vec<_>>>()?;
         let tracked = self.repo.tracked(&paths)?;
         for path in paths {
+            if report.reasons.iter().any(|(failed, _)| *failed == path) {
+                continue;
+            }
+            let path = if tracked.contains(&path) {
+                path
+            } else {
+                self.repo.spelled(path, &tracked)?
+            };
             let full = self.repo.root.join(&path);
             let meta = fs::symlink_metadata(&full).ok();
+            let inner = Path::new(&path)
+                .ancestors()
+                .skip(1)
+                .find(|folder| {
+                    !folder.as_os_str().is_empty()
+                        && self.repo.root.join(folder).join(".git").exists()
+                })
+                .map(Path::to_path_buf);
             if meta.as_ref().is_some_and(fs::Metadata::is_dir) {
                 continue;
             }
@@ -365,6 +465,10 @@ impl LoopStore {
             } else if !tracked.contains(&path) {
                 match meta {
                     None => "there is no such file".to_owned(),
+                    Some(_) if inner.is_some() => format!(
+                        "it belongs to the project inside {}; run Paradox in there",
+                        inner.unwrap_or_default().display()
+                    ),
                     Some(_) => format!("Git does not track it yet; run `paradox track {path}`"),
                 }
             } else if let Some(meta) = meta {
@@ -445,16 +549,16 @@ impl LoopStore {
             match (meta, self.cache(path)?) {
                 (None, None) => {}
                 (None, Some(_)) => changed.push(path.clone()),
-                (Some(meta), Some(seen)) => {
-                    if stamp(&meta)? != (seen.0, seen.1) {
-                        changed.push(path.clone());
-                    }
+                (Some(meta), Some(seen)) if (seen.0, seen.1) == stamp(&meta)? => {}
+                (Some(_), Some(seen)) if !seen.2.is_empty() => {
+                    changed.push(path.clone());
                 }
-                (Some(meta), None) => unknown.push((path.clone(), stamp(&meta)?)),
+                // An empty hash means: as in Git when last seen.
+                (Some(meta), _) => unknown.push((path.clone(), stamp(&meta)?)),
             }
         }
         if !unknown.is_empty() {
-            let dirty = self.repo.dirty()?;
+            let dirty = self.dirty()?;
             self.index.execute_batch("BEGIN IMMEDIATE")?;
             for (path, state) in unknown {
                 if dirty.contains(&path) {
@@ -505,7 +609,65 @@ impl LoopStore {
         Ok(())
     }
 
+    /// Many files at once wait for the disk once, at the checkpoint that ends
+    /// the capture, instead of once for each file. After a power cut before
+    /// that, their rows and what was last seen of them go back together, so the
+    /// next look finds those files again.
     fn capture_inner(
+        &mut self,
+        inputs: &[std::path::PathBuf],
+        message: Option<&str>,
+    ) -> Result<CaptureReport> {
+        let several = inputs.len() != 1;
+        if several {
+            self.index.execute_batch("PRAGMA synchronous=NORMAL;")?;
+        }
+        let result = self.capture_files(inputs, message);
+        self.fresh.clear();
+        if several {
+            self.index.execute_batch("PRAGMA synchronous=FULL;")?;
+        }
+        let report = result?;
+        if self.bytes()? > self.config.store_cap_bytes {
+            self.gc()?;
+        }
+        Ok(report)
+    }
+
+    /// Writing a copy waits for the disk. Several at once share that wait. What
+    /// fails here is simply done again, one by one, by the ordinary pass.
+    fn write_ahead(&mut self, files: &[(String, fs::Metadata)]) {
+        let fresh = std::sync::Mutex::new(HashMap::new());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let (root, blobs, limit) = (&self.repo.root, &self.blobs, self.config.size_limit_bytes);
+        std::thread::scope(|scope| {
+            for _ in 0..files.len().min(8) {
+                scope.spawn(|| {
+                    while let Some((path, meta)) =
+                        files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                    {
+                        let mut bytes = Vec::new();
+                        let read = File::open(root.join(path))
+                            .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes));
+                        if read.is_ok()
+                            && bytes.len() as u64 == meta.len()
+                            && !bytes.iter().take(8192).any(|byte| *byte == 0)
+                        {
+                            let hash = blake3::hash(&bytes).to_hex().to_string();
+                            if let Ok(size) = blobs.put(&hash, &bytes)
+                                && let Ok(mut fresh) = fresh.lock()
+                            {
+                                fresh.insert(hash, size);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        self.fresh = fresh.into_inner().unwrap_or_default();
+    }
+
+    fn capture_files(
         &mut self,
         inputs: &[std::path::PathBuf],
         message: Option<&str>,
@@ -558,7 +720,11 @@ impl LoopStore {
         // dirty set to distinguish its HEAD baseline. Warm scans avoid a second
         // full filesystem walk by Git.
         let mut dirty = if all {
-            self.refresh_git_changes()?
+            let mut dirty = self.refresh_git_changes()?;
+            if let Some(dirty) = &mut dirty {
+                dirty.extend(self.repo.hidden()?);
+            }
+            dirty
         } else {
             None
         };
@@ -594,6 +760,19 @@ impl LoopStore {
         } else {
             HashSet::new()
         };
+        if !all && tracked.len() > 1 {
+            let mut changed = Vec::new();
+            for (path, meta) in tracked.iter().zip(&metadata) {
+                if let Ok(Some(meta)) = meta
+                    && meta.len() <= self.config.size_limit_bytes
+                    && !self.denied(path)
+                    && self.cache(path)?.map(|seen| (seen.0, seen.1)) != Some(stamp(meta)?)
+                {
+                    changed.push((path.clone(), meta.clone()));
+                }
+            }
+            self.write_ahead(&changed);
+        }
         for (path, meta) in tracked.into_iter().zip(metadata) {
             if matches!(meta, Ok(None)) && left_out.contains(&path) {
                 report.unchanged += 1;
@@ -627,6 +806,7 @@ impl LoopStore {
                 Err(error) => {
                     self.log(&format!("capture {path}: {error:#}"));
                     report.skipped += 1;
+                    report.reasons.push((path.clone(), format!("{error:#}")));
                     report.missed.push(path);
                 }
             }
@@ -649,9 +829,6 @@ impl LoopStore {
         // before references are committed; orphan cleanup can always run later.
         self.index
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-        if self.bytes()? > self.config.store_cap_bytes {
-            self.gc()?;
-        }
         if profile {
             eprintln!("capture profile: durable {:?}", started.elapsed());
         }
@@ -664,7 +841,7 @@ impl LoopStore {
         Ok(self
             .index
             .query_row(
-                "SELECT blob_hash,deleted,EXISTS(SELECT 1 FROM meta WHERE key='restored/'||loops.id) FROM loops WHERE worktree=?1 AND path=?2 ORDER BY ts DESC,id DESC LIMIT 1",
+                "SELECT blob_hash,deleted,EXISTS(SELECT 1 FROM meta WHERE key='restored/'||loops.id) FROM loops WHERE worktree=?1 AND path=?2 ORDER BY +id DESC LIMIT 1",
                 params![self.repo.worktree, path],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -729,12 +906,17 @@ impl LoopStore {
             return Ok((false, false, true));
         }
         let state = stamp(&meta)?;
-        if cache.as_ref().is_some_and(|c| (c.0, c.1) == state) {
+        // A file named on purpose is not skipped because Git called it unchanged:
+        // Git can be told to hide changes.
+        if cache
+            .as_ref()
+            .is_some_and(|c| (c.0, c.1) == state && !(c.2.is_empty() && self.named.contains(path)))
+        {
             return Ok((false, false, false));
         }
         if all && cache.as_ref().is_none_or(|c| c.2.is_empty()) {
             if dirty.is_none() {
-                *dirty = Some(self.repo.dirty()?);
+                *dirty = Some(self.dirty()?);
             }
             if dirty.as_ref().is_some_and(|set| !set.contains(path)) {
                 self.pending_stats.push((path.into(), state));
@@ -810,7 +992,11 @@ impl LoopStore {
         let stored_size = if deleted {
             0
         } else {
-            i64::try_from(self.blobs.put(hash, bytes)?)?
+            // Just written and flushed by this very capture, under the same lock.
+            i64::try_from(match self.fresh.get(hash) {
+                Some(size) => *size,
+                None => self.blobs.put(hash, bytes)?,
+            })?
         };
         crate::fault("after_blob");
         self.index.execute_batch("BEGIN IMMEDIATE")?;
@@ -858,12 +1044,17 @@ impl LoopStore {
                 let compact = !deleted.is_empty();
                 self.index.execute_batch("COMMIT")?;
                 crate::fault("after_gc_commit");
+                if compact {
+                    // On the disk before any file goes, even within a group.
+                    self.index
+                        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+                }
                 for hash in deleted {
+                    self.fresh.remove(&hash);
                     self.blobs.delete(&hash)?;
                 }
                 if compact {
-                    self.index
-                        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
+                    self.index.execute_batch("VACUUM;")?;
                 }
                 Ok(id)
             }
@@ -875,6 +1066,7 @@ impl LoopStore {
                     [hash],
                     |r| r.get::<_, bool>(0),
                 )? {
+                    self.fresh.remove(hash);
                     self.blobs.delete(hash)?;
                 }
                 Err(error)
@@ -960,7 +1152,7 @@ impl LoopStore {
         let mut oldest = self
             .index
             .prepare(
-                "SELECT id,blob_hash FROM loops WHERE pinned=0 AND id NOT IN (SELECT MAX(id) FROM loops GROUP BY worktree,path) ORDER BY ts,id",
+                "SELECT id,blob_hash FROM loops WHERE pinned=0 AND id NOT IN (SELECT MAX(id) FROM loops GROUP BY worktree,path) ORDER BY id IN (SELECT MAX(id) FROM loops WHERE deleted=0 GROUP BY worktree,path),id",
             )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<(i64, String)>>>()?
@@ -1105,6 +1297,7 @@ pub fn log_at(root: &Path, message: &str) {
         let _ = fs::write(&path, b"");
     }
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let message = crate::address::hide_passwords(message);
         let message: String = message.chars().take(1024).collect();
         let _ = writeln!(file, "{} {message}", now().unwrap_or_default());
     }

@@ -3,7 +3,7 @@ import { Share2Icon, ReloadIcon, StopIcon } from '@radix-ui/react-icons'
 import { createActionsApi } from './actions-api'
 import type { ActionPlan, ActionsApi, ActionsState, Blame, Conflict, FileHistory, GitAction, Progress } from './actions-api'
 import type { GitCommand, Status } from './types'
-import { displayPath, relativeDate } from './format'
+import { displayPath, relativeDate, sameLineEnds } from './format'
 
 const message = (error: unknown) => error instanceof Error ? error.message : 'The operation could not finish.'
 export function GitWorkflows({ record, status, onChanged, onBusy, suppliedApi }: { record: (commands: GitCommand[]) => void; status: Status; onChanged: () => void; onBusy: (busy: boolean) => void; suppliedApi?: ActionsApi }) {
@@ -66,8 +66,8 @@ export function GitWorkflows({ record, status, onChanged, onBusy, suppliedApi }:
     {(events.length > 0 || operation) && <section className="operation-progress"><header><h3>Git progress</h3>{operation && <button onClick={() => void cancel()}><StopIcon />Cancel operation</button>}</header><div role="log" aria-live="polite">{events.map((event, index) => <pre key={index} className={event.type === 'stderr' ? 'muted' : undefined}>{event.type === 'command' ? `$ ${event.argv?.map(value => JSON.stringify(value)).join(' ')}` : event.text ?? (event.type === 'exit' ? `exit ${event.exit_code}` : event.type === 'completed' ? event.ok ? 'Completed' : event.error : 'Starting…')}</pre>)}</div></section>}
     <dialog ref={dialog} className="action-confirmation" onCancel={() => setPlan(null)}><h2>Confirm {plan?.action.action.replaceAll('_', ' ')}</h2><p>Review the exact changes before proceeding.</p>{plan && <>
       <ul>{plan.losses.map((loss, index) => <li key={index}>{loss.path && <code>{displayPath(loss.path)}: </code>}{loss.reference && <code>{loss.reference}: </code>}{loss.description}</li>)}</ul>
-      {plan.safety.length > 0 && <><h3>Safety loops before changing files</h3><ul>{plan.safety.map((item, index) => <li key={index}><code>{displayPath(item.path)}</code> ({item.source})</li>)}</ul></>}
-      {plan.skipped.length > 0 && <div className="banner error"><h3>These contents cannot be protected by a loop</h3><ul>{plan.skipped.map((item, index) => <li key={index}><code>{displayPath(item.path)}</code> ({item.source}): {item.reason}</li>)}</ul></div>}
+      {plan.safety.length > 0 && <><h3>Copies saved before changing files</h3><ul>{plan.safety.map((item, index) => <li key={index}><code>{displayPath(item.path)}</code> ({item.source})</li>)}</ul></>}
+      {plan.skipped.length > 0 && <div className="banner error"><h3>No copy can be saved of these</h3><ul>{plan.skipped.map((item, index) => <li key={index}><code>{displayPath(item.path)}</code> ({item.source}): {item.reason}</li>)}</ul></div>}
       {plan.reflog_hints.map(hint => <p key={hint} className="mono">{hint}</p>)}
     </>}<div className="toolbar"><button onClick={() => { dialog.current?.close(); setPlan(null) }}>Cancel</button><button className="primary" onClick={() => plan && void start(plan)}>Confirm operation</button></div></dialog>
   </section>
@@ -113,7 +113,7 @@ function FileInspector({ api, status, busy, onChanged, report }: { api: ActionsA
   async function resolve(choice: 'ours' | 'theirs' | 'manual') {
     if (!conflict || loading) return
     setLoading(true); report('')
-    try { await api.resolve({ path: loadedPath, token: conflict.token, choice, ...(choice === 'manual' ? { result } : {}), mark_resolved: true }); setConflict(null); onChanged() }
+    try { await api.resolve({ path: loadedPath, token: conflict.token, choice, ...(choice === 'manual' ? { result: sameLineEnds(result, conflict.result) } : {}), mark_resolved: true }); setConflict(null); onChanged() }
     catch (reason) { report(message(reason)) } finally { setLoading(false) }
   }
   return <section><h3>Inspect a file</h3><div className="workflow-form"><label>Repository-relative file path<input list="changed-file-paths" value={path} onChange={event => setPath(event.target.value)} placeholder="src/main.rs" disabled={busy || loading} /></label><datalist id="changed-file-paths">{status.files.map(file => <option key={file.path} value={file.path} />)}</datalist><div className="toolbar"><button disabled={busy || loading || !path} onClick={() => void inspect('history')}>File Git history</button><button disabled={busy || loading || !path} onClick={() => void inspect('blame')}>Blame</button><button disabled={busy || loading || !path} onClick={() => void inspect('conflict')}>Resolve conflict</button></div></div>

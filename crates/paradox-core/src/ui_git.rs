@@ -631,7 +631,13 @@ fn selected_patch(
     reverse: bool,
 ) -> Result<String> {
     let mut valid = std::collections::HashSet::new();
-    let mut patch = diff.prefix.clone();
+    // Chosen lines are only text. Whether the file may be run is staged with
+    // the whole file.
+    let mut patch: String = diff
+        .prefix
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("old mode ") && !line.starts_with("new mode "))
+        .collect();
     let mut delta: isize = 0;
     let no_newline = |line: Option<&String>| line.is_some_and(|line| line.starts_with('\\'));
     for (index, hunk) in diff.hunks.iter().enumerate() {
@@ -939,7 +945,10 @@ pub fn commit(repo: Repo, request: CommitRequest, executable: &Path) -> Result<V
     if outcome.code != 0 {
         return Err(ActionError {
             code: "git_failed",
-            message: "Git commit failed; see the command log".into(),
+            message: outcome.commands.last().map_or_else(
+                || "nothing was committed".to_owned(),
+                crate::commit::CommandRecord::reason,
+            ),
             commands: outcome.commands,
         }
         .into());

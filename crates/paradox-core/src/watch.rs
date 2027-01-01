@@ -1,6 +1,6 @@
 //! Explicit, session-only native filesystem watching. No polling or service setup.
 use crate::blob::{atomic_write, reject_link};
-use crate::repo::Repo;
+use crate::repo::{Loose, Repo, same_place};
 use crate::store::{LoopStore, log_at, now};
 use anyhow::{Context, Result, ensure};
 use fs2::FileExt;
@@ -28,6 +28,9 @@ pub struct Status {
     /// Folders the system refused to watch.
     #[serde(default)]
     pub uncovered: usize,
+    /// Tracked files in folders like `build`, or that `.gitignore` names.
+    #[serde(default)]
+    pub skipped: usize,
 }
 
 impl Status {
@@ -218,9 +221,13 @@ fn tracked(repo: &Repo) -> Result<TrackedPaths> {
         .chain(extra.iter().map(String::as_str))
         .collect();
     let mut checked_dirs = HashSet::new();
+    let mut skipped = HashSet::new();
     paths.retain(|path| {
-        !excluded(path)
-            && !repo.root.join(path).starts_with(&repo.common)
+        if excluded(path) {
+            skipped.insert(*path);
+            return false;
+        }
+        !repo.root.join(path).starts_with(&repo.common)
             && repo.regular_file_cached(path, &mut checked_dirs).is_ok()
     });
     // Git rejects check-ignore pathspecs that traverse a symlink. Validate
@@ -244,11 +251,16 @@ fn tracked(repo: &Repo) -> Result<TrackedPaths> {
     let ignored = ignored_paths(repo, &paths)?;
     let mut ignored: Vec<_> = ignored
         .split(|byte| *byte == 0)
+        .filter(|bytes| !bytes.is_empty())
         .filter_map(|bytes| std::str::from_utf8(bytes).ok())
         .collect();
     ignored.sort_unstable();
+    ignored.dedup();
+    let skipped = skipped.len() + ignored.len();
     paths.retain(|path| ignored.binary_search(path).is_err());
-    TrackedPaths::from_paths(paths)
+    let mut paths = TrackedPaths::from_paths(paths)?;
+    paths.skipped = skipped;
+    Ok(paths)
 }
 
 fn ignored_paths(repo: &Repo, paths: &[&str]) -> Result<Vec<u8>> {
@@ -304,6 +316,7 @@ fn remove_ignored(repo: &Repo, paths: &mut HashSet<String>) -> Result<()> {
 struct TrackedPaths {
     arena: Box<str>,
     starts: Box<[usize]>,
+    skipped: usize,
 }
 
 impl TrackedPaths {
@@ -325,6 +338,7 @@ impl TrackedPaths {
         Ok(Self {
             arena: arena.into_boxed_str(),
             starts: starts.into_boxed_slice(),
+            skipped: 0,
         })
     }
 
@@ -389,6 +403,9 @@ impl TrackedPaths {
 
 struct Coverage {
     files: TrackedPaths,
+    /// On disks that do not tell `Foo.ts` from `foo.ts`: how to compare, and
+    /// the files in that order.
+    loose: Option<(Loose, Box<[usize]>)>,
     watched: BTreeSet<PathBuf>,
     index: PathBuf,
     root: PathBuf,
@@ -429,6 +446,7 @@ impl Coverage {
         let index = repo.git(&["rev-parse", "--path-format=absolute", "--git-path", "index"])?;
         Ok(Self {
             files: TrackedPaths::default(),
+            loose: None,
             watched: BTreeSet::new(),
             index: PathBuf::from(
                 std::str::from_utf8(&index.stdout)?.trim_end_matches(['\r', '\n']),
@@ -465,8 +483,11 @@ impl Coverage {
         let relative = relative.replace('\\', "/");
         #[cfg(not(windows))]
         let relative = relative.to_owned();
-        if relative.is_empty() || self.files.inside(&relative).next().is_none() {
+        if relative.is_empty() {
             return None;
+        }
+        if self.files.inside(&relative).next().is_none() {
+            return self.respell(&relative, watcher);
         }
         let lost: Vec<_> = self
             .watched
@@ -568,6 +589,11 @@ impl Coverage {
                 }
             }
         }
+        self.loose = repo.loose()?.map(|loose| {
+            let mut order: Vec<_> = (0..files.len()).collect();
+            order.sort_by_cached_key(|index| loose.key(files.path_at(*index)));
+            (loose, order.into_boxed_slice())
+        });
         self.files = files;
         self.watched = active;
         self.uncovered = uncovered;
@@ -598,7 +624,67 @@ impl Coverage {
         let name = relative.to_str()?.replace('\\', "/");
         #[cfg(not(windows))]
         let name = relative.to_str()?.to_string();
-        self.files.contains(&name).then_some(name)
+        if self.files.contains(&name) {
+            return Some(name);
+        }
+        self.known_as(&name, false)
+    }
+
+    /// Git's spelling of a file or a folder that the disk spells differently.
+    fn known_as(&self, name: &str, folder: bool) -> Option<String> {
+        let (loose, order) = self.loose.as_ref()?;
+        let mut key = loose.key(name);
+        if folder {
+            key.push('/');
+        }
+        let at = order.partition_point(|index| loose.key(self.files.path_at(*index)) < key);
+        let found = self.files.path_at(*order.get(at)?);
+        if !folder {
+            return (loose.key(found) == key && same_place(&self.root, name, found))
+                .then(|| found.to_owned());
+        }
+        let depth = name.split('/').count();
+        (loose.key(found).starts_with(&key) && same_place(&self.root, name, found))
+            .then(|| found.split('/').take(depth).collect::<Vec<_>>().join("/"))
+    }
+
+    /// A folder got a name that differs only in upper and lower case. Its watch
+    /// may go by the old name.
+    fn respell(&mut self, name: &str, watcher: &mut RecommendedWatcher) -> Option<String> {
+        let folder = self.known_as(name, true)?;
+        let wanted: BTreeSet<_> = folders(self.files.inside(&folder))
+            .into_iter()
+            .filter(|path| path.starts_with(&folder))
+            .filter_map(|path| self.directory(path))
+            .collect();
+        if wanted.is_subset(&self.watched) {
+            return None;
+        }
+        let (loose, _) = self.loose.as_ref()?;
+        let (key, below) = (loose.key(name), loose.key(&format!("{name}/")));
+        let old: Vec<_> = self
+            .watched
+            .iter()
+            .filter(|path| !wanted.contains(*path))
+            .filter(|path| {
+                path.strip_prefix(&self.root)
+                    .ok()
+                    .and_then(Path::to_str)
+                    .map(|path| loose.key(&path.replace('\\', "/")))
+                    .is_some_and(|path| path == key || path.starts_with(&below))
+            })
+            .cloned()
+            .collect();
+        for path in old {
+            let _ = self.unwatch(&path, watcher);
+            self.watched.remove(&path);
+        }
+        for path in wanted {
+            if !self.watched.contains(&path) && self.watch(&path, watcher).is_ok() {
+                self.watched.insert(path);
+            }
+        }
+        Some(folder)
     }
 }
 
@@ -721,6 +807,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
         idle_minutes: config.watch_idle_minutes,
         root: repo.root.clone(),
         uncovered: coverage.uncovered,
+        skipped: coverage.files.skipped,
     };
     // Reserve the stop mailbox while starting, so stopping never needs new
     // quota allocation even if subsequent loops fill the store.
@@ -761,8 +848,10 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
     // Folders with changes, whose other files still have to be looked at.
     let neighbours = looks_at_neighbours();
     let mut touched: HashSet<String> = HashSet::new();
-    let mut touched_at: Option<(Instant, Instant)> = None;
-    let mut look_at_all = false;
+    let mut touched_at = Some((Instant::now(), Instant::now()));
+    // Whatever was changed while nobody watched is saved first.
+    let mut look_at_all = true;
+    let mut failed_looks = 0_u32;
     let mut gather_until: Option<Instant> = None;
     coverage.interrupted = false;
     let result = (|| -> Result<()> {
@@ -821,7 +910,8 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
             }
             if waiting.is_none() && look_now {
                 touched_at = None;
-                let names: Vec<_> = if std::mem::take(&mut look_at_all) {
+                let everything = std::mem::take(&mut look_at_all);
+                let names: Vec<_> = if everything {
                     touched.clear();
                     coverage.files.iter().map(str::to_owned).collect()
                 } else {
@@ -858,7 +948,15 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                             bulk_started = Some(processed_time);
                         }
                     }
-                    Err(error) => log_at(&repo.store, &format!("watch neighbours: {error:#}")),
+                    Err(error) => {
+                        log_at(&repo.store, &format!("watch look: {error:#}"));
+                        failed_looks += 1;
+                        if everything && failed_looks < 10 && !stopping {
+                            look_at_all = true;
+                            let later = clock + Duration::from_secs(2);
+                            touched_at = Some((later, later));
+                        }
+                    }
                 }
                 continue;
             }
@@ -1034,6 +1132,16 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         let normalized_path = parent
                             .map(|p| p.join(path.file_name().unwrap_or_default()))
                             .unwrap_or_else(|| path.clone());
+                        // Somebody or something damaged it: write it anew.
+                        if normalized_path == normalized(&repo.store).join("watch.json")
+                            && state_path(&repo).exists()
+                            && read_status(&repo).is_err()
+                        {
+                            if let Err(error) = persist_status(&repo, &state) {
+                                log_at(&repo.store, &format!("watch status: {error:#}"));
+                            }
+                            continue;
+                        }
                         if normalized_path == normalized(&repo.store).join("watch.stop") {
                             if fs::read_to_string(stop_path(&repo))
                                 .is_ok_and(|s| s == state.session)
@@ -1168,6 +1276,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         }
                         state.tracked_files = coverage.files.len();
                         state.uncovered = coverage.uncovered;
+                        state.skipped = coverage.files.skipped;
                         if let Err(error) = persist_status(&repo, &state) {
                             log_at(&repo.store, &format!("watch status: {error:#}"));
                         }

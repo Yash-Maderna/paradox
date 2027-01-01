@@ -14,6 +14,8 @@ pub struct Repo {
     pub prefix: PathBuf,
     pub worktree: String,
     pub head: String,
+    /// Read this folder's own index, whatever a running commit hook says.
+    pub(crate) own_index: bool,
 }
 
 pub struct Changes {
@@ -41,6 +43,49 @@ fn rename_records(output: &[u8]) -> Result<Vec<(String, String)>> {
         }
     }
     Ok(renames)
+}
+
+/// Disks that see no difference between `Foo.ts` and `foo.ts`, or between two
+/// ways to write an accent. Git keeps the name it first saw.
+#[derive(Clone, Copy)]
+pub(crate) struct Loose {
+    case: bool,
+    accents: bool,
+}
+
+impl Loose {
+    /// The same for all spellings of one file.
+    pub(crate) fn key(self, path: &str) -> String {
+        let path = if self.accents {
+            icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(path)
+        } else {
+            path.into()
+        };
+        if self.case {
+            path.to_lowercase()
+        } else {
+            path.into_owned()
+        }
+    }
+}
+
+/// Whether the disk leads to one and the same place by both names. The
+/// second may also be a file inside the folder that the first one names.
+pub(crate) fn same_place(root: &Path, path: &str, name: &str) -> bool {
+    let depth = path.split('/').count();
+    let name = name.split('/').take(depth).collect::<Vec<_>>().join("/");
+    let (one, other) = (root.join(path), root.join(name));
+    #[cfg(unix)]
+    let place = |path: &Path| {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path)
+            .ok()
+            .map(|meta| (meta.dev(), meta.ino()))
+    };
+    #[cfg(not(unix))]
+    let place = |path: &Path| std::fs::canonicalize(path).ok();
+    // Both gone: a deleted file, asked for by its other name.
+    place(&one) == place(&other)
 }
 
 impl Repo {
@@ -80,15 +125,25 @@ impl Repo {
             .map(OsString::from),
         );
         let output = crate::git::command(&args)
+            .env("LC_ALL", "C")
             .output()
-            .context("could not run Git")?;
+            .map_err(crate::git::cannot_start)?;
         let text = std::str::from_utf8(&output.stdout)
             .context("repository paths must be UTF-8 for loop storage")?;
         let lines: Vec<_> = text.lines().collect();
+        if lines.is_empty() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            let said = said.trim();
+            if said.contains("not a git repository (or any") {
+                bail!(
+                    "this folder is not inside a Git project. Go into your project, or run `paradox init` here to make this folder one. Git says: {said}"
+                );
+            }
+            bail!("Git cannot open this project. Git says: {said}");
+        }
         ensure!(
-            !lines.is_empty(),
-            "this folder is not inside a Git project: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            !lines[0].starts_with("--path-format"),
+            "Paradox needs Git 2.31 or newer"
         );
         ensure!(
             matches!(lines.len(), 4 | 5),
@@ -122,6 +177,7 @@ impl Repo {
             prefix: PathBuf::from(lines[2]),
             worktree,
             head,
+            own_index: false,
         })
     }
 
@@ -133,7 +189,11 @@ impl Repo {
         all.push(format!("--git-dir={}", self.git_dir.display()).into());
         all.push(format!("--work-tree={}", self.root.display()).into());
         all.extend(args.iter().map(OsString::from));
-        crate::git::command(&all)
+        let mut command = crate::git::command(&all);
+        if self.own_index {
+            command.env_remove("GIT_INDEX_FILE");
+        }
+        command
     }
 
     pub fn git(&self, args: &[&str]) -> Result<Output> {
@@ -167,7 +227,7 @@ impl Repo {
     }
 
     pub fn index_signature(&self) -> Option<String> {
-        if std::env::var_os("GIT_INDEX_FILE").is_some() {
+        if !self.own_index && std::env::var_os("GIT_INDEX_FILE").is_some() {
             return None;
         }
         let meta = std::fs::metadata(self.git_dir.join("index")).ok()?;
@@ -232,7 +292,7 @@ impl Repo {
         let path = path.replace('\\', "/");
         ensure!(
             !path.is_empty() && !path.contains('\0'),
-            "invalid empty file path"
+            "name one file, not a folder"
         );
         Ok(path)
     }
@@ -304,7 +364,7 @@ impl Repo {
                     .match_indices('/')
                     .any(|(at, _)| chosen.contains(&path[..at]))
         };
-        let tracked: HashSet<String> = output
+        let mut tracked: HashSet<String> = output
             .stdout
             .split(|b| *b == 0)
             .filter(|p| !p.is_empty())
@@ -312,7 +372,104 @@ impl Repo {
             .filter(|path| wanted(path))
             .map(str::to_owned)
             .collect();
+        // What Git does not know by this spelling it may know by another.
+        let missing: Vec<_> = selected
+            .iter()
+            .filter(|path| {
+                !tracked.contains(*path)
+                    && !(self.root.join(path).is_dir() && {
+                        let inside = format!("{path}/");
+                        tracked.iter().any(|name| name.starts_with(&inside))
+                    })
+            })
+            .collect();
+        if !missing.is_empty()
+            && let Some(loose) = self.loose()?
+        {
+            let keys: std::collections::HashMap<_, _> = missing
+                .iter()
+                .map(|path| (loose.key(path), path.as_str()))
+                .collect();
+            let folders: Vec<_> = missing
+                .iter()
+                .filter(|path| self.root.join(path).is_dir())
+                .map(|path| (format!("{}/", loose.key(path)), path.as_str()))
+                .collect();
+            let all = self.git(&["ls-files", "--cached", "-z"])?;
+            for name in all
+                .stdout
+                .split(|byte| *byte == 0)
+                .filter_map(|name| std::str::from_utf8(name).ok())
+                .filter(|name| !name.is_empty())
+            {
+                let key = loose.key(name);
+                let meant = keys.get(&key).copied().or_else(|| {
+                    folders
+                        .iter()
+                        .find(|(folder, _)| key.starts_with(folder))
+                        .map(|(_, path)| *path)
+                });
+                if meant.is_some_and(|path| same_place(&self.root, path, name)) {
+                    tracked.insert(name.to_owned());
+                }
+            }
+        }
         Ok(tracked)
+    }
+
+    /// How names are compared on this project's disk, `None` when exactly.
+    /// What this finds still has to be the same place.
+    pub(crate) fn loose(&self) -> Result<Option<Loose>> {
+        if cfg!(any(windows, target_os = "macos")) {
+            return Ok(Some(Loose {
+                case: true,
+                accents: cfg!(target_os = "macos"),
+            }));
+        }
+        let output = self
+            .background(&["config", "--type=bool", "--get", "core.ignorecase"])
+            .output()?;
+        Ok((output.stdout.trim_ascii() == b"true").then_some(Loose {
+            case: true,
+            accents: false,
+        }))
+    }
+
+    /// The name Git knows a file by, when the disk spells it differently.
+    pub fn git_name(&self, path: String) -> Result<String> {
+        let found = self.git_tracked(std::slice::from_ref(&path))?;
+        self.spelled(path, &found)
+    }
+
+    /// The same, from a list that is already there.
+    pub(crate) fn spelled(&self, path: String, found: &HashSet<String>) -> Result<String> {
+        if found.is_empty() || found.contains(&path) {
+            return Ok(path);
+        }
+        let Some(loose) = self.loose()? else {
+            return Ok(path);
+        };
+        let key = loose.key(&path);
+        Ok(found
+            .iter()
+            .find(|name| loose.key(name) == key)
+            .cloned()
+            .unwrap_or(path))
+    }
+
+    /// Files whose changes Git was told not to look for.
+    pub(crate) fn hidden(&self) -> Result<Vec<String>> {
+        let output = self.git(&["ls-files", "--cached", "-v", "-z"])?;
+        Ok(output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|line| {
+                line.first()
+                    .is_some_and(|mark| mark.is_ascii_lowercase() || *mark == b'S')
+            })
+            .filter_map(|line| std::str::from_utf8(line.get(2..)?).ok())
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Root-relative tracked candidates, without discovering untracked files.
@@ -383,6 +540,49 @@ impl Repo {
             "--",
         ])?;
         rename_records(&output.stdout)
+    }
+
+    /// Renames that were committed since `seen`, a commit this branch grew from.
+    /// Another branch is none of that: its files keep their own copies.
+    pub(crate) fn committed_renames(&self, seen: &str) -> Result<Vec<(String, String)>> {
+        let grown = self
+            .background(&["merge-base", "--is-ancestor", seen, &self.head])
+            .output()?;
+        if !grown.status.success() {
+            return Ok(Vec::new());
+        }
+        // Commit by commit, oldest first: a file that was rewritten and then
+        // renamed has nothing in common with the one at the start any more.
+        // After a very long time away only the newest commits are looked at.
+        let range = format!("{seen}..{}", self.head);
+        let output = self.git_offline(&[
+            "log",
+            "--reverse",
+            "--topo-order",
+            "--max-count=200",
+            "--no-show-signature",
+            "--no-notes",
+            "--no-decorate",
+            "--format=",
+            "--name-status",
+            "-z",
+            "--find-renames",
+            "--diff-filter=R",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            &range,
+            "--",
+        ])?;
+        let mut whole: Vec<(String, String)> = Vec::new();
+        for (old, new) in rename_records(&output.stdout)? {
+            // Renamed twice: only the first and the newest name count.
+            match whole.iter_mut().find(|(_, now)| *now == old) {
+                Some((_, now)) => *now = new,
+                None => whole.push((old, new)),
+            }
+        }
+        Ok(whole)
     }
 
     pub fn previous_path(&self, path: &str, commit: &str) -> Result<String> {

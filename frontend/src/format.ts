@@ -12,9 +12,9 @@ export function relativeDate(seconds: number): string {
   if (days < 7) return `${days} days ago`
   return new Date(seconds * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })
 }
-export function clock(ms: number): string {
+export function clock(ms: number, seconds = false): string {
   const time = new Date(ms)
-  const text = time.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  const text = time.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', ...(seconds && { second: '2-digit' }) })
   return time.toDateString() === new Date().toDateString() ? text : `${time.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${text}`
 }
 export function ago(ms: number): string {
@@ -25,4 +25,11 @@ export function ago(ms: number): string {
   if (hours < 24) return `${hours} ${hours === 1 ? 'hour' : 'hours'} ago`
   const days = Math.floor(hours / 24)
   return `${days} ${days === 1 ? 'day' : 'days'} ago`
+}
+
+// A browser gives typed text back with plain line ends, whatever the file had.
+export function sameLineEnds(text: string, original: string) {
+  const windows = original.split('\r\n').length - 1
+  const all = original.split('\n').length - 1
+  return windows * 2 > all ? text.replace(/\r?\n/g, '\r\n') : text
 }

@@ -42,7 +42,7 @@ fn inspect(git: &mut Git, path: &str) -> Result<Conflict> {
     }
     ensure!(
         stages.iter().any(Option::is_some),
-        "file has no unresolved index stages"
+        "this file has no conflict to resolve"
     );
     let mut rendered = Vec::new();
     let mut binary = false;
