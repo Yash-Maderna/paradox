@@ -50,6 +50,23 @@ impl Tree {
             kill(-(self.0 as i32), 9);
         }
     }
+    /// Git removes its lock files when it is asked to stop, not when killed.
+    fn ask_to_stop(&self) {
+        unsafe extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+        let group = -(self.0 as i32);
+        unsafe {
+            kill(group, 15);
+            for _ in 0..100 {
+                if kill(group, 0) != 0 {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        self.terminate();
+    }
 }
 
 #[cfg(windows)]
@@ -234,6 +251,11 @@ pub(super) fn run(
                 requested = notify.wait(requested).unwrap_or_else(|p| p.into_inner());
             }
             if *requested {
+                // Cancelling leaves the lock free to be taken by Finish.
+                drop(requested);
+                #[cfg(unix)]
+                cancel_tree.ask_to_stop();
+                #[cfg(not(unix))]
                 cancel_tree.terminate();
             }
         });

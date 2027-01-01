@@ -55,6 +55,7 @@ fn hook(path: &Path, text: &str) {
 }
 fn started(files: &[(&str, &str)]) -> tempfile::TempDir {
     let root = fixture();
+    fs::write(root.path().join("first.txt"), "first\n").unwrap();
     for (name, text) in files {
         fs::write(root.path().join(name), text).unwrap();
     }

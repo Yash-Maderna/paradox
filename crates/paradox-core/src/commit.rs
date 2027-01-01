@@ -51,6 +51,29 @@ fn commit_command(mut command: std::process::Command, capture: bool) -> Result<C
     }
 }
 
+/// New files with secret-looking names, in the whole project or some folders.
+pub(crate) fn new_secrets(repo: &Repo, inside: &[String]) -> Result<Vec<String>> {
+    let mut args = vec![
+        "--literal-pathspecs",
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+    ];
+    args.extend(inside.iter().map(String::as_str));
+    let output = repo.git(&args)?;
+    let untracked = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect();
+    crate::config::Config::load(&repo.store)
+        .unwrap_or_default()
+        .secret_looking(untracked)
+}
+
 /// Automatic staging must not publish a new password or key file by surprise.
 /// A file the user staged on purpose is no longer untracked and passes.
 fn refuse_new_secrets(
@@ -58,15 +81,7 @@ fn refuse_new_secrets(
     paths: &[std::ffi::OsString],
     options: &[std::ffi::OsString],
 ) -> Result<()> {
-    let output = repo.git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
-    let untracked = output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty())
-        .map(|path| String::from_utf8_lossy(path).into_owned())
-        .collect();
-    let config = crate::config::Config::load(&repo.store).unwrap_or_default();
-    let mut secrets = config.secret_looking(untracked)?;
+    let mut secrets = new_secrets(repo, &[])?;
     if secrets.is_empty() {
         return Ok(());
     }

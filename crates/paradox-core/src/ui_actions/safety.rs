@@ -102,7 +102,12 @@ fn selected_paths(git: &mut Git, action: &Action) -> Result<Vec<String>> {
         let data = crate::ui_git::status(git.repo.clone())?;
         for file in data["files"].as_array().context("invalid status")? {
             if file["untracked"] != true {
-                paths.insert(file["path"].as_str().context("invalid path")?.to_owned());
+                let path = file["path"].as_str().context("invalid path")?;
+                ensure!(
+                    !path.contains('\u{fffd}'),
+                    "a changed file has a name that cannot be shown here; use Git in the terminal for this"
+                );
+                paths.insert(path.to_owned());
             }
         }
         if matches!(
@@ -135,6 +140,36 @@ fn selected_paths(git: &mut Git, action: &Action) -> Result<Vec<String>> {
                         "-z",
                         "--",
                         path,
+                    ],
+                    None,
+                )?;
+                for name in fields(&data) {
+                    paths.insert(std::str::from_utf8(name)?.into());
+                }
+                // An untracked file can also stand where a folder is needed.
+                for parent in std::path::Path::new(path).ancestors().skip(1) {
+                    let full = git.repo.root.join(parent);
+                    if fs::symlink_metadata(&full).is_ok_and(|meta| !meta.is_dir())
+                        && let Some(parent) = parent.to_str()
+                    {
+                        paths.insert(parent.to_owned());
+                    }
+                }
+            }
+            // A tracked file may have been replaced by a folder of new files.
+            for path in paths.clone() {
+                if !fs::symlink_metadata(git.repo.root.join(&path)).is_ok_and(|meta| meta.is_dir())
+                {
+                    continue;
+                }
+                let data = git.checked(
+                    &[
+                        "--literal-pathspecs",
+                        "ls-files",
+                        "--others",
+                        "-z",
+                        "--",
+                        &path,
                     ],
                     None,
                 )?;
@@ -500,7 +535,8 @@ pub fn preview(repo: Repo, action: Action) -> Result<Plan> {
                 mode: ResetMode::Mixed,
                 ..
             } => &["staged"],
-            _ => &["working", "staged"],
+            // The working contents come last: `undo` takes the newest copy.
+            _ => &["staged", "working"],
         };
         for path in &paths {
             git.path(path)?;
@@ -514,6 +550,11 @@ pub fn preview(repo: Repo, action: Action) -> Result<Plan> {
                     .into(),
             });
             for &source in sources {
+                if source == "staged"
+                    && matches!(snapshot(&mut git, path, source), Ok((_, true, _)))
+                {
+                    continue; // Nothing is staged, so there is nothing to keep.
+                }
                 let reason =
                     if denied.is_match(path) || path.split('/').any(|part| denied.is_match(part)) {
                         Some("secret denylist: content will not enter loop storage".to_owned())
@@ -660,21 +701,27 @@ pub(super) fn discard(repo: &Repo, paths: &[String]) -> Result<Vec<crate::commit
         };
         if exists {
             let version = store.head_version(&path)?;
-            store.apply_rewinds(&[crate::history::RewindPlan {
-                path: path.clone(),
-                version,
-            }])?;
-            git.checked(
-                &[
-                    "--literal-pathspecs",
-                    "restore",
-                    "--staged",
-                    "--source=HEAD",
-                    "--",
-                    &path,
-                ],
-                None,
-            )?;
+            // The dialog said that no copy of such a file can be kept.
+            let limit = store.config.size_limit_bytes;
+            let text_only = |bytes: &[u8]| {
+                bytes.len() as u64 <= limit && !bytes.iter().take(8192).any(|b| *b == 0)
+            };
+            let kept = snapshot(&mut git, &path, "working")
+                .is_ok_and(|(bytes, _, _)| text_only(&bytes))
+                && store
+                    .version_bytes(&path, &version)
+                    .is_ok_and(|bytes| text_only(&bytes));
+            let mut args = vec!["--literal-pathspecs", "restore", "--staged"];
+            if kept || store.denied(&path) {
+                store.apply_rewinds(&[crate::history::RewindPlan {
+                    path: path.clone(),
+                    version,
+                }])?;
+            } else {
+                args.push("--worktree");
+            }
+            args.extend(["--source=HEAD", "--", &path]);
+            git.checked(&args, None)?;
         } else {
             write_result(&mut store, &path, None)?;
             git.checked(

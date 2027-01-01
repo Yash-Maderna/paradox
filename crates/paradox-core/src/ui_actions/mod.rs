@@ -435,7 +435,15 @@ pub fn execute_with_executable(
         .env("GIT_EDITOR", "true")
         .env("GIT_SEQUENCE_EDITOR", "true")
         .env("GIT_MERGE_AUTOEDIT", "no");
-    let record = process::run(command, cancel, &mut on_event)?;
+    let lock = repo.git_dir.join("index.lock");
+    let locked_before = lock.exists();
+    let watched = cancel.clone();
+    let record = process::run(command, cancel, &mut on_event);
+    // Where Git could only be killed, its own lock would block everything.
+    if watched.is_cancelled() && !locked_before {
+        let _ = std::fs::remove_file(&lock);
+    }
+    let record = record?;
     let code = record.exit_code;
     git.commands.push(record);
     if code != 0 {
