@@ -509,7 +509,9 @@ impl LoopStore {
                 &format!("commit {}", &commit[..commit.len().min(12)]),
             );
         }
-        bail!("{path:?} has no saved version from that time or earlier; `paradox loops` shows what there is")
+        bail!(
+            "{path:?} has no saved version from that time or earlier; `paradox loops` shows what there is"
+        )
     }
 
     /// A safety copy holds what was there before going back. From that moment on
@@ -675,7 +677,10 @@ impl LoopStore {
     }
 
     fn read_working(&self, path: &str) -> Result<Working> {
-        ensure!(!self.denied(path), "Paradox never saves this file, because its name looks like it holds passwords or keys");
+        ensure!(
+            !self.denied(path),
+            "Paradox never saves this file, because its name looks like it holds passwords or keys"
+        );
         if !self.valid_target(path)? {
             return Ok(Working {
                 bytes: Vec::new(),

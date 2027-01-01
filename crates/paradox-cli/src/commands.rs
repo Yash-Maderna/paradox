@@ -356,10 +356,10 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
                         plan.version.label
                     );
                 }
-                let (new, other): (Vec<_>, Vec<_>) = preview
-                    .skipped
-                    .iter()
-                    .partition(|(_, reason)| reason.contains("has no saved version from that time"));
+                let (new, other): (Vec<_>, Vec<_>) =
+                    preview.skipped.iter().partition(|(_, reason)| {
+                        reason.contains("has no saved version from that time")
+                    });
                 for (path, reason) in other {
                     eprintln!("Skipped {path:?}: {}", printable(reason));
                 }

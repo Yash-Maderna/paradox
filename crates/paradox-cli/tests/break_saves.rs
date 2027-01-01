@@ -115,7 +115,7 @@ fn a_save_that_failed_is_told_and_tried_again() {
     assert!(errors(&px(root, &["loop"])).contains("a.ts was not saved: "));
     let folder = errors(&px(root, &["loop", "."]));
     assert!(folder.contains("a.ts was not saved: "), "{folder}");
-    paradox_core::pending::enqueue(&open(root), &[file.clone()]).unwrap();
+    paradox_core::pending::enqueue(&open(root), std::slice::from_ref(&file)).unwrap();
     ok(px(root, &["loop", "b.ts"]));
     rights(0o644);
     assert!(store(root).loops("a.ts").unwrap().is_empty());
@@ -212,9 +212,7 @@ fn a_save_within_the_same_rough_second_is_seen() {
     let root = started(&[("a.ts", "base\n")]);
     let file = root.path().join("a.ts");
     let now = std::time::UNIX_EPOCH
-        + std::time::Duration::from_secs(
-            std::time::UNIX_EPOCH.elapsed().unwrap().as_secs(),
-        );
+        + std::time::Duration::from_secs(std::time::UNIX_EPOCH.elapsed().unwrap().as_secs());
     for body in ["one\n", "two\n"] {
         fs::write(&file, body).unwrap();
         let open = fs::OpenOptions::new().write(true).open(&file).unwrap();
@@ -236,7 +234,10 @@ fn another_spelling_of_the_same_file_is_known() {
     assert_eq!(text(root, "Foo.ts"), "precious\n");
     fs::write(root.join("foo.ts"), "worse\n").unwrap();
     ok(px(root, &["rewind", "foo.ts", "1"]));
-    assert_eq!(fs::read_to_string(root.join("foo.ts")).unwrap(), "precious\n");
+    assert_eq!(
+        fs::read_to_string(root.join("foo.ts")).unwrap(),
+        "precious\n"
+    );
 }
 
 #[cfg(target_os = "macos")]

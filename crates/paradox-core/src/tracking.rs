@@ -262,7 +262,13 @@ impl LoopStore {
             let full = self.repo.root.join(&path);
             let why = match fs::symlink_metadata(&full) {
                 Ok(meta) if meta.is_dir() => continue,
-                _ if self.repo.tracked(std::slice::from_ref(&path))?.contains(&path) => continue,
+                _ if self
+                    .repo
+                    .tracked(std::slice::from_ref(&path))?
+                    .contains(&path) =>
+                {
+                    continue;
+                }
                 Err(_) => "there is no such file",
                 Ok(meta) if !meta.is_file() => "it is a link, not a normal file",
                 Ok(_) if self.denied(&path) => "its name looks like it holds passwords or keys",
