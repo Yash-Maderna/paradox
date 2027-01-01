@@ -28,8 +28,9 @@ function fixture(value: LoopOverview | null = overview) {
     keep: vi.fn().mockResolvedValue({ changed: true, commands: [] }),
   }
   const report = vi.fn(); const onChanged = vi.fn()
-  render(<GoBack api={api} overview={value} busy={false} theme="dark" onBusy={vi.fn()} onChanged={onChanged} report={report} />)
-  return { api, report, onChanged, user: userEvent.setup() }
+  const page = (next: LoopOverview | null) => <GoBack api={api} overview={next} busy={false} theme="dark" onBusy={vi.fn()} onChanged={onChanged} report={report} />
+  const { rerender } = render(page(value))
+  return { api, report, onChanged, user: userEvent.setup(), update: (next: LoopOverview) => rerender(page(next)) }
 }
 
 describe('Timeline', () => {
@@ -55,6 +56,16 @@ describe('Go back', () => {
     expect(onChanged).toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Undo' }))
     expect(api.rewind).toHaveBeenLastCalledWith('src/cart.ts', '9')
+  })
+  it('keeps the shown file and the asked version while other saves arrive', async () => {
+    const { api, user, update } = fixture()
+    await screen.findByText('text of 2')
+    await user.click(screen.getByRole('button', { name: /^Go back to/ }))
+    vi.mocked(api.versions).mockResolvedValue({ ...history, total: 4, versions: [{ ...history.versions[0], id: 4, time: start + 40 * minute, message: 'newer', current: false }, ...history.versions] })
+    update({ ...overview, files: [...overview.files].reverse() })
+    await screen.findByText('text of 4')
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^Go back to/ }))
+    expect(api.rewind).toHaveBeenCalledWith('src/cart.ts', '2')
   })
   it('cannot go back to what is already there', async () => {
     const { user } = fixture()

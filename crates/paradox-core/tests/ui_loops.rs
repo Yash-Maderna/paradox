@@ -204,7 +204,10 @@ fn protection_reports_missed_saves_but_not_files_skipped_on_purpose() {
     let f = Fixture::new();
     f.save("a.ts", "saved\n");
     assert_eq!(f.state()["state"], "off");
-    let setup = f.repo().store.join(format!("setup-{}.json", f.repo().worktree));
+    let setup = f
+        .repo()
+        .store
+        .join(format!("setup-{}.json", f.repo().worktree));
     fs::write(setup, "{}").unwrap();
     assert_eq!(f.state()["state"], "hooks");
     // A fresh edit still has time to be saved by its hook.

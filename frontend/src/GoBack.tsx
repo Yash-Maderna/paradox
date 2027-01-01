@@ -8,6 +8,7 @@ const CodeDiff = lazy(() => import('./MonacoDiff'))
 
 type Props = { api: LoopsApi; overview: LoopOverview | null; busy: boolean; theme: 'light' | 'dark'; onBusy: (busy: boolean) => void; onChanged: () => void; report: (reason: unknown) => void }
 type Shown = { key: string; value: Comparison }
+type Asked = { path: string; point: TimelinePoint }
 type Done = { path: string; text: string; undo?: string }
 
 export function GoBack({ api, overview, busy, theme, onBusy, onChanged, report }: Props) {
@@ -18,11 +19,14 @@ export function GoBack({ api, overview, busy, theme, onBusy, onChanged, report }
   const [history, setHistory] = useState<FileVersions | null>(null)
   const [shown, setShown] = useState<Shown | null>(null)
   const [done, setDone] = useState<Done | null>(null)
+  const [asked, setAsked] = useState<Asked | null>(null)
   const dialog = useRef<HTMLDialogElement>(null)
   const scroll = useRef<HTMLDivElement>(null)
 
   const files = overview?.files ?? []
-  const path = chosen ?? files[0]?.path ?? null
+  // Stay on the first file shown: a later save elsewhere must not swap it.
+  if (chosen === null && files.length) setChosen(files[0].path)
+  const path = chosen
   const ready = history && history.path === path ? history : null
   const timeline = useMemo(() => ready ? buildTimeline(ready) : [], [ready])
   const points = timeline.filter((item): item is TimelinePoint => item.type === 'point')
@@ -60,9 +64,9 @@ export function GoBack({ api, overview, busy, theme, onBusy, onChanged, report }
   }
   function goBack() {
     dialog.current?.close()
-    if (!path || !point) return
-    const text = `${displayPath(path)} is back to ${point.when}.`
-    void run(async () => { const result = await api.rewind(path, point.version); setPicked(null); return { path, text, undo: String(result.undo) } })
+    if (!asked) return
+    const { path: target, point: { version: id, when } } = asked
+    void run(async () => { const result = await api.rewind(target, id); setPicked(null); return { path: target, text: `${displayPath(target)} is back to ${when}.`, undo: String(result.undo) } })
   }
   function undo(last: Done) {
     void run(async () => { await api.rewind(last.path, last.undo!); setPicked(null); return { path: last.path, text: `Undone. ${displayPath(last.path)} is as it was before.` } })
@@ -96,12 +100,12 @@ export function GoBack({ api, overview, busy, theme, onBusy, onChanged, report }
         {point && <>
           <div className="version-actions"><p><strong>Looking at {point.when}, “{point.label}”</strong><span className="muted">{same && !other ? 'This is the same as what you have now.' : removes ? 'The file did not exist at this point.' : 'Only this file will change. The version you have now is kept too.'}</span></p>
             {point.id !== null && <button disabled={busy} onClick={keep}>{point.pinned ? 'Stop keeping' : 'Keep forever'}</button>}
-            <button className="primary" disabled={busy || !comparison || (same && !other)} onClick={() => dialog.current?.showModal()}>Go back to {point.when}</button></div>
+            <button className="primary" disabled={busy || !comparison || (same && !other)} onClick={() => { setAsked({ path: ready.path, point }); dialog.current?.showModal() }}>Go back to {point.when}</button></div>
           <div className="version-sides"><strong>{point.when}</strong><label><span className="sr-only">Compare with</span><select value={other ?? ''} onChange={event => setAgainst(event.target.value ? { path: ready.path, version: event.target.value } : null)}><option value="">Now</option>{[...points].reverse().filter(item => item.version !== version).map(item => <option key={item.version} value={item.version}>{item.when}, {item.label}</option>)}</select></label></div>
           {!comparison ? <div className="loading" role="status">Comparing…</div> : comparison.binary ? <div className="empty"><p>This version is not text, so it cannot be shown.</p></div> : comparison.identical ? <div className="empty"><p>No differences between these two.</p></div> : <div className="code-diff version-diff"><Suspense fallback={<div className="loading">Loading code view…</div>}><CodeDiff diff={comparison} theme={theme} /></Suspense></div>}
         </>}
       </>}
     </section>
-    <dialog ref={dialog} aria-labelledby="go-back-title"><h2 id="go-back-title">Go back to {point?.when}?</h2><p><span className="mono">{path && displayPath(path)}</span> {removes ? 'will be removed, because it did not exist at that point.' : `will be as it was then, “${point?.label}”.`} No other file changes.</p><p>The version you have now is saved first, so you can undo this.</p><div className="toolbar"><button onClick={() => dialog.current?.close()}>Cancel</button><button className="primary" onClick={goBack}>Go back to {point?.when}</button></div></dialog>
+    <dialog ref={dialog} aria-labelledby="go-back-title"><h2 id="go-back-title">Go back to {asked?.point.when}?</h2><p><span className="mono">{asked && displayPath(asked.path)}</span> {asked?.point.deleted ? 'will be removed, because it did not exist at that point.' : `will be as it was then, “${asked?.point.label}”.`} No other file changes.</p><p>The version you have now is saved first, so you can undo this.</p><div className="toolbar"><button onClick={() => dialog.current?.close()}>Cancel</button><button className="primary" onClick={goBack}>Go back to {asked?.point.when}</button></div></dialog>
   </div>
 }

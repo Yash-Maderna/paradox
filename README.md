@@ -49,7 +49,7 @@ The program is then `target/release/paradox`. On Windows, build with `--target x
 
 ## What's next
 
-- Per-file history shown in the browser
+- One timeline for all files in the browser
 - Final hardening and a first release
 
 ## Read more
