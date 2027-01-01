@@ -483,6 +483,57 @@ fn discard_restores_both_index_and_working_bytes_and_handles_unborn_new_files() 
 }
 
 #[test]
+fn discarding_a_folder_keeps_ignored_files_unless_they_are_named() {
+    let f = Fixture::new();
+    f.write(".gitignore", b".env\n*.log\n/cache/\n/new/build/\n");
+    f.initial();
+    let root = f.0.path();
+    fs::create_dir_all(root.join("new/build")).unwrap();
+    fs::create_dir(root.join("cache")).unwrap();
+    f.write("new/code.ts", b"new work\n");
+    f.write("new/forced.log", b"tracked although ignored\n");
+    f.git(&["add", "-f", "new/forced.log"]);
+    f.write("new/.env", b"SECRET=keep\n");
+    f.write("new/build/output.js", b"built\n");
+    f.write("cache/data", b"cached\n");
+
+    let action = Action::Discard {
+        paths: vec!["new".into()],
+    };
+    let plan = ui_actions::preview(f.repo(), action.clone()).unwrap();
+    let mut listed: Vec<_> = plan
+        .losses
+        .iter()
+        .filter_map(|loss| loss.path.as_deref())
+        .collect();
+    listed.sort_unstable();
+    assert_eq!(listed, ["new/code.ts", "new/forced.log"]);
+
+    f.run(action);
+    assert!(!root.join("new/code.ts").exists());
+    assert!(!root.join("new/forced.log").exists());
+    assert_eq!(fs::read(root.join("new/.env")).unwrap(), b"SECRET=keep\n");
+    assert_eq!(
+        fs::read(root.join("new/build/output.js")).unwrap(),
+        b"built\n"
+    );
+
+    let only_ignored = Action::Discard {
+        paths: vec!["cache".into()],
+    };
+    assert!(ui_actions::preview(f.repo(), only_ignored).is_err());
+    assert_eq!(fs::read(root.join("cache/data")).unwrap(), b"cached\n");
+
+    // Naming one ignored file is an explicit choice, also beside other paths.
+    f.write("a.ts", b"changed\n");
+    f.run(Action::Discard {
+        paths: vec!["a.ts".into(), "new/.env".into()],
+    });
+    assert_eq!(fs::read(root.join("a.ts")).unwrap(), b"base\n");
+    assert!(!root.join("new/.env").exists());
+}
+
+#[test]
 fn safety_operation_never_unpins_an_existing_user_pin_with_identical_content() {
     let f = Fixture::new();
     f.initial();
