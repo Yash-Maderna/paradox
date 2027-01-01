@@ -655,3 +655,129 @@ fn batch_rewind_above_soft_cap_keeps_durable_undo_and_user_pins() {
         }
     }
 }
+
+fn git_at(root: &Path, minutes_ago: i64, args: &[&str]) {
+    let date = format!("@{} +0000", now().unwrap() / 1000 - minutes_ago * 60);
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", root.join("no-global"))
+        .env("GIT_AUTHOR_NAME", "Paradox Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Paradox Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .env("GIT_AUTHOR_DATE", &date)
+        .env("GIT_COMMITTER_DATE", &date)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn saved_at(store: &mut LoopStore, minutes_ago: i64, file: &str, bytes: &[u8]) -> i64 {
+    let id = save(store, file, bytes);
+    store
+        .index
+        .execute(
+            "UPDATE loops SET ts=?1 WHERE id=?2",
+            [now().unwrap() - minutes_ago * 60_000, id],
+        )
+        .unwrap();
+    id
+}
+
+#[test]
+fn a_commit_of_another_file_does_not_hide_a_newer_save() {
+    let root = fixture();
+    let mut store = open(root.path());
+    let edited = saved_at(&mut store, 10, "a.ts", b"edited a\n");
+    fs::write(root.path().join("new.ts"), b"never committed\n").unwrap();
+    store
+        .track_paths(&[PathBuf::from("new.ts")], false)
+        .unwrap();
+    let created = saved_at(&mut store, 10, "new.ts", b"first draft\n");
+    fs::write(root.path().join("b.ts"), b"committed b\n").unwrap();
+    git_at(root.path(), 5, &["commit", "-qm", "only b", "--", "b.ts"]);
+
+    drop(store);
+    let mut store = open(root.path());
+    assert_eq!(store.resolve("a.ts", "1m").unwrap().id, Some(edited));
+    let draft = store.resolve("new.ts", "1m").unwrap();
+    assert_eq!((draft.id, draft.deleted), (Some(created), false));
+
+    fs::write(root.path().join("a.ts"), b"broken a\n").unwrap();
+    fs::write(root.path().join("new.ts"), b"broken draft\n").unwrap();
+    let preview = store.preview_at(now().unwrap() - 60_000).unwrap();
+    assert!(preview.skipped.is_empty(), "{:?}", preview.skipped);
+    store.apply_rewinds(&preview.plans).unwrap();
+    let read = |file: &str| fs::read(root.path().join(file)).unwrap();
+    assert_eq!(read("a.ts"), b"edited a\n");
+    assert_eq!(read("new.ts"), b"first draft\n");
+    assert_eq!(read("b.ts"), b"committed b\n");
+}
+
+#[test]
+fn a_newer_commit_of_the_same_file_still_wins_over_an_older_save() {
+    let root = fixture();
+    let mut store = open(root.path());
+    saved_at(&mut store, 10, "a.ts", b"older save\n");
+    fs::write(root.path().join("a.ts"), b"committed later\n").unwrap();
+    git_at(root.path(), 5, &["commit", "-qam", "change a"]);
+    fs::write(root.path().join("b.ts"), b"committed b\n").unwrap();
+    git_at(root.path(), 3, &["commit", "-qam", "then b"]);
+    drop(store);
+    let store = open(root.path());
+    let version = store.resolve("a.ts", "1m").unwrap();
+    assert_eq!(
+        store.version_bytes("a.ts", &version).unwrap(),
+        b"committed later\n"
+    );
+}
+
+#[test]
+fn a_merge_counts_from_when_it_changed_the_file_here() {
+    let root = fixture();
+    git(root.path(), &["switch", "-qc", "side"]);
+    fs::write(root.path().join("a.ts"), b"from the side branch\n").unwrap();
+    git_at(root.path(), 20, &["commit", "-qam", "side change"]);
+    git(root.path(), &["switch", "-q", "main"]);
+    let mut store = open(root.path());
+    saved_at(&mut store, 10, "a.ts", b"before the merge\n");
+    git(root.path(), &["restore", "a.ts"]);
+    git_at(
+        root.path(),
+        5,
+        &["merge", "-q", "--no-ff", "-m", "merge side", "side"],
+    );
+    drop(store);
+    let store = open(root.path());
+    let version = store.resolve("a.ts", "1m").unwrap();
+    assert_eq!(
+        store.version_bytes("a.ts", &version).unwrap(),
+        b"from the side branch\n"
+    );
+}
+
+#[test]
+fn a_renamed_file_keeps_its_own_commit_times() {
+    let root = fixture();
+    let mut store = open(root.path());
+    saved_at(&mut store, 10, "a.ts", b"older save\n");
+    fs::write(root.path().join("a.ts"), b"committed later\n").unwrap();
+    git_at(root.path(), 5, &["commit", "-qam", "change a"]);
+    git(root.path(), &["mv", "a.ts", "renamed.ts"]);
+    drop(store);
+    let mut store = open(root.path());
+    store.capture(&[]).unwrap();
+    assert!(!store.loops("renamed.ts").unwrap().is_empty());
+    let version = store.resolve("renamed.ts", "1m").unwrap();
+    assert!(!version.deleted);
+    assert_eq!(
+        store.version_bytes("renamed.ts", &version).unwrap(),
+        b"committed later\n"
+    );
+}
