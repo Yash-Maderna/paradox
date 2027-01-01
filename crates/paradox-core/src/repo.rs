@@ -54,6 +54,15 @@ pub(crate) struct Loose {
 }
 
 impl Loose {
+    /// Compares two keys, for plain names without making them first.
+    pub(crate) fn order(self, one: &str, other: &str) -> std::cmp::Ordering {
+        if self.case && one.is_ascii() && other.is_ascii() {
+            let small = |byte: u8| byte.to_ascii_lowercase();
+            return one.bytes().map(small).cmp(other.bytes().map(small));
+        }
+        self.key(one).cmp(&self.key(other))
+    }
+
     /// The same for all spellings of one file.
     pub(crate) fn key(self, path: &str) -> String {
         let path = if self.accents {

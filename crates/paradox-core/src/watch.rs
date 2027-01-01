@@ -405,7 +405,7 @@ struct Coverage {
     files: TrackedPaths,
     /// On disks that do not tell `Foo.ts` from `foo.ts`: how to compare, and
     /// the files in that order.
-    loose: Option<(Loose, Box<[usize]>)>,
+    loose: Option<(Loose, Box<[u32]>)>,
     watched: BTreeSet<PathBuf>,
     index: PathBuf,
     root: PathBuf,
@@ -590,8 +590,12 @@ impl Coverage {
             }
         }
         self.loose = repo.loose()?.map(|loose| {
-            let mut order: Vec<_> = (0..files.len()).collect();
-            order.sort_by_cached_key(|index| loose.key(files.path_at(*index)));
+            let mut order: Vec<u32> = (0..files.len())
+                .filter_map(|index| index.try_into().ok())
+                .collect();
+            order.sort_unstable_by(|one, other| {
+                loose.order(files.path_at(*one as usize), files.path_at(*other as usize))
+            });
             (loose, order.into_boxed_slice())
         });
         self.files = files;
@@ -637,8 +641,9 @@ impl Coverage {
         if folder {
             key.push('/');
         }
-        let at = order.partition_point(|index| loose.key(self.files.path_at(*index)) < key);
-        let found = self.files.path_at(*order.get(at)?);
+        let at =
+            order.partition_point(|index| loose.key(self.files.path_at(*index as usize)) < key);
+        let found = self.files.path_at(*order.get(at)? as usize);
         if !folder {
             return (loose.key(found) == key && same_place(&self.root, name, found))
                 .then(|| found.to_owned());
@@ -911,9 +916,9 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
             if waiting.is_none() && look_now {
                 touched_at = None;
                 let everything = std::mem::take(&mut look_at_all);
-                let names: Vec<_> = if everything {
+                let names: Vec<&str> = if everything {
                     touched.clear();
-                    coverage.files.iter().map(str::to_owned).collect()
+                    coverage.files.iter().collect()
                 } else {
                     touched
                         .drain()
@@ -927,7 +932,6 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                                 .files
                                 .inside(&folder)
                                 .filter(move |name| !name[start..].contains('/'))
-                                .map(str::to_owned)
                                 .collect::<Vec<_>>()
                         })
                         .collect()
