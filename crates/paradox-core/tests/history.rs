@@ -1242,8 +1242,10 @@ fn a_rename_committed_before_paradox_looked_is_followed() {
     git(path, &["commit", "-qam", "text"]);
     store.capture(&[]).unwrap();
     drop(store);
-    git(path, &["mv", "a.ts", "moved.ts"]);
+    git(path, &["mv", "a.ts", "between.ts"]);
     git(path, &["commit", "-qm", "moved"]);
+    git(path, &["mv", "between.ts", "moved.ts"]);
+    git(path, &["commit", "-qm", "moved again"]);
     let mut store = open(path);
     store.capture(&[]).unwrap();
     assert!(
@@ -1255,7 +1257,7 @@ fn a_rename_committed_before_paradox_looked_is_followed() {
     );
     // Another branch still has the old name, and its copies with it.
     drop(store);
-    git(path, &["checkout", "-q", "-b", "side", "HEAD~1"]);
+    git(path, &["checkout", "-q", "-b", "side", "HEAD~2"]);
     let mut store = open(path);
     store.capture(&[]).unwrap();
     assert!(store.loops("a.ts").unwrap().iter().any(|row| row.id == id));

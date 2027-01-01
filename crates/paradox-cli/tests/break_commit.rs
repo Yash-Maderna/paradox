@@ -97,11 +97,8 @@ fn a_renamed_project_keeps_its_copies_hooks_and_clean_uninstall() {
         own
     );
     assert!(!new.join(".git/hooks/post-commit").exists());
-    assert!(
-        !fs::read_to_string(new.join(".claude/settings.json"))
-            .unwrap()
-            .contains("paradox")
-    );
+    // Paradox made this file, so it goes again.
+    assert!(!new.join(".claude/settings.json").exists());
 }
 
 #[test]
@@ -138,6 +135,40 @@ fn a_commit_that_does_not_happen_leaves_the_staged_selection_alone() {
     }
     ok(px(root, &["commit", "-qm", "everything"]));
     assert_eq!(git(root, &["show", "HEAD:a.ts"]), "not yet\n");
+}
+
+#[test]
+fn giving_up_a_commit_keeps_what_was_staged_while_the_editor_was_open() {
+    let root = started(&[("a.ts", "base\n"), ("b.ts", "base\n")]);
+    let root = root.path();
+    let commit = |editor: &str| {
+        let output = command(root, env!("CARGO_BIN_EXE_paradox"))
+            .args(["commit", "a.ts"])
+            .env("GIT_EDITOR", editor)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+    };
+    fs::write(root.join("a.ts"), "//> note\nmine\n").unwrap();
+    commit("true");
+    assert_eq!(git(root, &["diff", "--cached", "--name-only"]), "");
+    let commit_all = |editor: &str| {
+        let output = command(root, env!("CARGO_BIN_EXE_paradox"))
+            .arg("commit")
+            .env("GIT_EDITOR", editor)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+    };
+    commit_all("true");
+    assert_eq!(git(root, &["diff", "--cached", "--name-only"]), "");
+    fs::write(root.join("later.ts"), "later\n").unwrap();
+    git(root, &["add", "later.ts"]);
+    commit_all("printf 'chosen\\n' > b.ts && git add b.ts && true");
+    assert_eq!(git(root, &["show", ":b.ts"]), "chosen\n");
+    assert_eq!(git(root, &["show", ":later.ts"]), "later\n");
 }
 
 #[test]
