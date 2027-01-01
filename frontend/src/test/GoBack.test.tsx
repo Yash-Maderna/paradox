@@ -18,7 +18,7 @@ const history: FileVersions = {
   ],
   commits: [{ sha: 'b', time: start + 10 * minute, subject: 'Add the cart' }, { sha: 'a', time: start + 5 * minute, subject: 'Start' }, { sha: '0', time: start - minute, subject: 'Too old' }],
 }
-const overview: LoopOverview = { protection: { state: 'hooks', missed: 0, last_saved: start + 30 * minute, today: 3 }, files: [{ path: 'src/cart.ts', versions: 3, last_saved: start + 30 * minute }, { path: 'src/menu.ts', versions: 1, last_saved: start }], commands: [] }
+const overview: LoopOverview = { protection: { state: 'hooks', missed: 0, uncovered: 0, last_saved: start + 30 * minute, today: 3 }, files: [{ path: 'src/cart.ts', versions: 3, last_saved: start + 30 * minute }, { path: 'src/menu.ts', versions: 1, last_saved: start }], commands: [] }
 function fixture(value: LoopOverview | null = overview) {
   const api: LoopsApi = {
     overview: vi.fn(), protect: vi.fn(),
@@ -104,6 +104,9 @@ describe('Protected sign', () => {
     expect(sign({ last_saved: null }).title).toBe('Ready')
     expect(sign({ state: 'missed', missed: 1 })).toMatchObject({ tone: 'bad', title: 'Not protected' })
     expect(sign({ state: 'off' }).title).toBe('Not protected')
+    expect(sign({ state: 'watching', uncovered: 1 })).toMatchObject({ tone: 'bad', title: 'Partly protected' })
+    expect(sign({ state: 'watching', uncovered: 3 }).text).toContain('3 folders cannot be watched, so saves in them may be missed.')
+    expect(sign({ state: 'missed', missed: 1, uncovered: 3 }).title).toBe('Not protected')
     expect(sign({}, false).title).toBe('Page disconnected')
     expect(protectionText(null, true).tone).toBe('quiet')
   })

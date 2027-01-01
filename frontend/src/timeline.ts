@@ -34,10 +34,12 @@ export function defaultVersion(history: FileVersions): string | null {
 export function protectionText(overview: LoopOverview | null, connected: boolean): { tone: 'good' | 'bad' | 'quiet'; title: string; text: string } {
   if (!connected) return { tone: 'bad', title: 'Page disconnected', text: 'Run paradox ui again.' }
   if (!overview) return { tone: 'quiet', title: 'Checking…', text: 'Looking at your saved versions.' }
-  const { state, missed, last_saved: last, today } = overview.protection
+  const { state, missed, uncovered, last_saved: last, today } = overview.protection
   const saved = last === null ? 'No copy saved yet.' : `Last copy saved ${ago(last)}.`
   if (state === 'missed') return { tone: 'bad', title: 'Not protected', text: `${missed} changed ${missed === 1 ? 'file is' : 'files are'} not saved. ${saved}` }
   if (state === 'off') return { tone: 'bad', title: 'Not protected', text: saved }
+  const copies = last === null ? saved : `${saved} ${today} ${today === 1 ? 'copy' : 'copies'} today.`
+  if (uncovered > 0) return { tone: 'bad', title: 'Partly protected', text: `${uncovered} ${uncovered === 1 ? 'folder' : 'folders'} cannot be watched, so saves in ${uncovered === 1 ? 'it' : 'them'} may be missed. ${copies}` }
   if (last === null) return { tone: 'quiet', title: 'Ready', text: 'No copy saved yet. Save a file to check that it works.' }
-  return { tone: 'good', title: 'You’re protected', text: `${saved} ${today} ${today === 1 ? 'copy' : 'copies'} today.` }
+  return { tone: 'good', title: 'You’re protected', text: copies }
 }

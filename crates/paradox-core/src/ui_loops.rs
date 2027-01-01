@@ -118,11 +118,14 @@ pub fn overview(repo: Repo) -> Result<Value> {
     if !repo.store.join("index.sqlite3").is_file() {
         // Looking at the page must not set Paradox up in this project.
         return Ok(json!({
-            "protection": {"state": "off", "missed": 0, "last_saved": null, "today": 0},
+            "protection": {"state": "off", "missed": 0, "uncovered": 0, "last_saved": null, "today": 0},
             "files": [], "commands": []
         }));
     }
-    let watching = crate::watch::status(&repo)?.is_some_and(|state| state.covers(&repo));
+    let session = crate::watch::status(&repo)?.filter(|state| state.covers(&repo));
+    let watching = session.is_some();
+    // Folders the system refused to watch: saves in them may go unnoticed.
+    let uncovered = session.map_or(0, |state| state.uncovered);
     let store = open(repo)?;
     let installed = store
         .repo
@@ -161,7 +164,7 @@ pub fn overview(repo: Repo) -> Result<Value> {
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(json!({
-        "protection": {"state": state, "missed": missed, "last_saved": last_saved, "today": today},
+        "protection": {"state": state, "missed": missed, "uncovered": uncovered, "last_saved": last_saved, "today": today},
         "files": files, "commands": []
     }))
 }
