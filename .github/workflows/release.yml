@@ -17,8 +17,8 @@ jobs:
           # The older Ubuntu keeps the program usable on older systems.
           - { os: ubuntu-22.04, builds: 'linux-x64=x86_64-unknown-linux-gnu' }
           - { os: ubuntu-22.04-arm, builds: 'linux-arm64=aarch64-unknown-linux-gnu' }
-          # One Mac builds for both kinds of Mac.
-          - { os: macos-15, builds: 'macos-arm64=aarch64-apple-darwin macos-x64=x86_64-apple-darwin' }
+          # One Mac builds for both kinds of Mac. Intel hosts are easier to get.
+          - { os: macos-15-intel, builds: 'macos-arm64=aarch64-apple-darwin macos-x64=x86_64-apple-darwin' }
           - { os: windows-latest, builds: 'windows-x64=x86_64-pc-windows-msvc' }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -46,11 +46,6 @@ jobs:
               tar -czf "out/paradox-$name.tar.gz" paradox
             fi
           done
-      - name: Start the Intel Mac program as well
-        if: runner.os == 'macOS'
-        run: |
-          file paradox/paradox
-          if arch -x86_64 /usr/bin/true 2>/dev/null; then python3 scripts/release_check.py paradox/paradox; else echo 'Rosetta is missing: not started'; fi
       - uses: actions/upload-artifact@v4
         with: { name: 'download-${{ matrix.os }}', path: out/, if-no-files-found: error, retention-days: 14 }
   collect:
@@ -69,7 +64,7 @@ jobs:
     needs: collect
     strategy:
       fail-fast: false
-      matrix: { os: [ubuntu-22.04, ubuntu-24.04-arm, macos-15, windows-latest] }
+      matrix: { os: [ubuntu-22.04, ubuntu-24.04-arm, macos-15-intel, macos-15, windows-latest] }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     env: { PARADOX_DOWNLOAD: 'http://127.0.0.1:8123' }

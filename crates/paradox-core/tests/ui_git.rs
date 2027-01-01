@@ -139,6 +139,25 @@ fn stale_tokens_and_client_patch_injection_are_rejected() {
 }
 
 #[test]
+fn looking_at_the_status_never_locks_or_rewrites_the_index() {
+    let fixture = Fixture::new();
+    fixture.initial("one\n");
+    // Same contents, newer time: a plain `git status` updates the index here.
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    fixture.write("a.ts", "one\n");
+    let index = fixture.0.path().join(".git/index");
+    let before = fs::read(&index).unwrap();
+    ui_git::status(fixture.repo()).unwrap();
+    fixture
+        .repo()
+        .git(&["status", "--porcelain=v2", "-z"])
+        .unwrap();
+    assert_eq!(fs::read(&index).unwrap(), before);
+    fixture.git(&["status"]);
+    assert_ne!(fs::read(&index).unwrap(), before);
+}
+
+#[test]
 fn status_graph_and_commit_details_use_native_git_paths_and_metadata() {
     let f = Fixture::new();
     assert!(
