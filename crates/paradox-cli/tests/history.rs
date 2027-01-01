@@ -300,7 +300,10 @@ fn a_list_left_open_in_a_pager_does_not_block_other_commands() {
         .spawn()
         .unwrap();
     std::thread::sleep(std::time::Duration::from_secs(3));
-    assert!(pager.try_wait().unwrap().is_none(), "the list was too short");
+    assert!(
+        pager.try_wait().unwrap().is_none(),
+        "the list was too short"
+    );
     let begun = std::time::Instant::now();
     success(root.path(), &["rewind", "a.ts", "HEAD"]);
     assert!(begun.elapsed().as_secs() < 20);

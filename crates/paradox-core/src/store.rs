@@ -644,7 +644,10 @@ impl LoopStore {
                 Err(error) => return Err(error.into()),
             }
             let latest = self.newest(path)?;
-            if latest.as_ref().is_some_and(|(_, deleted, replaced)| *deleted && !replaced) {
+            if latest
+                .as_ref()
+                .is_some_and(|(_, deleted, replaced)| *deleted && !replaced)
+            {
                 return Ok((false, false, false));
             }
             if latest.is_none() {
