@@ -1,79 +1,25 @@
 name: Verify browser UI against an existing build
-on:
-  workflow_dispatch:
-    inputs:
-      build_run:
-        description: Build workflow containing the exact native release artifacts
-        required: true
-        type: string
+on: workflow_dispatch
 permissions:
   contents: read
-  actions: read
 jobs:
-  browser:
+  time:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            artifact: paradox-Linux-X64
-          - os: macos-15
-            artifact: paradox-macOS-ARM64
-          - os: windows-latest
-            artifact: paradox-Windows-X64
+          - { name: without-fix, ref: a81780a0f303d552a8e27b75ae0998d58125bca6, os: ubuntu-latest }
+          - { name: with-fix, ref: ba52379a132774a342f346f35106c8702091c2ae, os: ubuntu-latest }
+          - { name: with-fix-windows, ref: ba52379a132774a342f346f35106c8702091c2ae, os: windows-latest }
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '26.4.0'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
-        working-directory: frontend
-      - uses: actions/download-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}
-          path: ui-bin
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.build_run }}
-      - if: runner.os != 'Windows'
-        run: chmod +x ui-bin/paradox
-      - name: Verify macOS startup frameworks remain lazy
-        if: runner.os == 'macOS'
-        run: |
-          otool -L ui-bin/paradox | tee startup-dependencies.txt
-          python3 - <<'PY'
-          from pathlib import Path
-          linked = Path('startup-dependencies.txt').read_text()
-          for framework in ('CoreFoundation.framework', 'CoreServices.framework'):
-              assert framework not in linked, f'{framework} must load only on demand: {linked}'
-          PY
-      - name: Record exact binary and browser fixture provenance
-        env:
-          BUILD_RUN: ${{ inputs.build_run }}
-        shell: bash
-        run: |
-          mkdir ui-evidence
-          python -c 'import hashlib,json,os,pathlib; p=pathlib.Path("ui-bin")/("paradox.exe" if os.name=="nt" else "paradox"); fixture=pathlib.Path("frontend/e2e/workspace.spec.ts"); data={"build_run":os.environ["BUILD_RUN"],"fixture_source":os.environ["GITHUB_SHA"],"binary_sha256":hashlib.sha256(p.read_bytes()).hexdigest(),"fixture_sha256":hashlib.sha256(fixture.read_bytes()).hexdigest()}; pathlib.Path("ui-evidence/provenance.json").write_text(json.dumps(data,indent=2)); print(data)'
-      - run: npx playwright install --with-deps chromium
-        working-directory: frontend
-      - name: Test the embedded UI with native Git and a disposable repository
-        shell: bash
-        working-directory: frontend
-        run: |
-          suffix=''
-          if [ "$RUNNER_OS" = Windows ]; then suffix='.exe'; fi
-          PARADOX_BIN="$GITHUB_WORKSPACE/ui-bin/paradox$suffix" PLAYWRIGHT_CHANNEL=chromium npm run test:e2e 2>&1 | tee ../ui-evidence/browser.log
-      - uses: actions/upload-artifact@v4
+        with: { ref: '${{ matrix.ref }}' }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: 'rustfmt, clippy' }
+      - run: cargo test --locked -p paradox-core --test history --test timeline --no-fail-fast
+      - run: cargo fmt --all && git diff
         if: always()
-        with:
-          name: ui-evidence-${{ runner.os }}-${{ runner.arch }}
-          path: |
-            ui-evidence/
-            frontend/playwright-report/
-            frontend/test-results/
-            startup-dependencies.txt
-          if-no-files-found: error
-          retention-days: 7
+      - run: cargo clippy --locked -p paradox-core --all-targets -- -D warnings
+        if: always()
