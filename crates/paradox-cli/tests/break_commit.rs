@@ -406,3 +406,48 @@ fn a_commit_option_without_its_value_ends_like_git() {
     let output = px(root.path(), &["commit", "-m"]);
     assert_eq!(output.status.code(), Some(129));
 }
+
+#[test]
+fn a_note_written_the_wrong_way_is_named_once_and_can_be_taken_back() {
+    let root = started(&[
+        ("old.py", "//> was always here\nx = 1\n"),
+        ("text.py", "x = 1\n"),
+    ]);
+    let root = root.path();
+    fs::create_dir(root.join("sub dir")).unwrap();
+    fs::write(root.join("old.py"), "//> was always here\nx = 2\n").unwrap();
+    fs::write(root.join("text.py"), "x = (\n//> in a text\n)\n").unwrap();
+    fs::write(root.join("page.md"), "#> quoted\n").unwrap();
+    fs::write(root.join("data.json"), "//> comment\n{}\n").unwrap();
+    fs::write(root.join("right.py"), "#> fine\nx = 1\n").unwrap();
+    let output = px(root, &["commit", "-qm", "one"]);
+    let said = errors(&output);
+    assert!(output.status.success());
+    assert_eq!(said.matches("was committed too").count(), 1, "{said}");
+    assert!(
+        said.contains("page.md") && said.contains("<!--> ... -->"),
+        "{said}"
+    );
+
+    let cart = root.join("sub dir/cart.py");
+    fs::write(&cart, "//> secret thought\nx = 3\n").unwrap();
+    fs::write(root.join("other.ts"), "other\n").unwrap();
+    let output = px(&root.join("sub dir"), &["commit", "-qm", "two"]);
+    let said = errors(&output);
+    assert!(said.contains("sub dir/cart.py"), "{said}");
+    assert!(
+        said.ends_with("  paradox commit --amend --no-edit cart.py\n"),
+        "{said}"
+    );
+    // Exactly what the message says.
+    fs::write(&cart, "x = 3\n").unwrap();
+    let output = px(
+        &root.join("sub dir"),
+        &["commit", "--amend", "--no-edit", "cart.py"],
+    );
+    assert!(output.status.success());
+    assert!(!errors(&output).contains("was committed too"));
+    assert_eq!(git(root, &["show", "HEAD:sub dir/cart.py"]), "x = 3\n");
+    assert_eq!(git(root, &["show", "HEAD:other.ts"]), "other\n");
+    assert!(!git(root, &["log", "-p"]).contains("secret thought"));
+}

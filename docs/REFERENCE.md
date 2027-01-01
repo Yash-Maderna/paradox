@@ -170,6 +170,8 @@ Messages use `//>`, `#>`, `-->`, `-- >`, `;>`, `%>`, `/*> message */` or
 line two. Closed markers must end on that line; code after a closing delimiter
 is not a marker. A style counts only where it is a comment in that kind of file:
 `#>` is a note in Python but text in Markdown, and `.txt` files accept only `//>`.
+After `paradox commit`, a new first line such as `//> text` in a Python file is named with
+the right form and a way to take it back; plain `git commit` does not give this warning.
 Scala's `//> using` and markers without text are left alone. An unchanged message line gets an automatic diff label instead.
 JSON always gets an automatic label. No working file is edited by capture.
 Loop storage requires UTF-8 paths. Repository paths containing line breaks are

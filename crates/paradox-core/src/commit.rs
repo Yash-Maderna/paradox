@@ -351,6 +351,77 @@ fn note_staged(hook: &Path, into: &Path) -> Result<()> {
     Ok(())
 }
 
+pub struct MisplacedNote {
+    /// Inside the project, with `/` between folders.
+    pub path: String,
+    pub used: &'static str,
+    pub right: &'static str,
+}
+
+/// Notes that the newest commit brought in because they were written the wrong
+/// way for their kind of file. A line that was there before is not one.
+pub fn misplaced_notes(repo: &Repo) -> Result<Vec<MisplacedNote>> {
+    let output = repo.git(&[
+        "diff-tree",
+        "--root",
+        "--no-commit-id",
+        "-r",
+        "-z",
+        "--raw",
+        "--no-abbrev",
+        "--find-renames",
+        "--diff-filter=AMR",
+        "HEAD",
+    ])?;
+    let blob = |oid: &str| repo.git(&["cat-file", "blob", oid]).map(|o| o.stdout);
+    let mut found = Vec::new();
+    let mut records = output.stdout.split(|byte| *byte == 0);
+    while let Some(header) = records.next() {
+        if header.is_empty() {
+            continue;
+        }
+        let header = std::str::from_utf8(header)?;
+        let fields: Vec<_> = header.split_ascii_whitespace().collect();
+        ensure!(fields.len() == 5, "invalid Git record");
+        let mut name = records.next().context("invalid Git record")?;
+        if fields[4].starts_with('R') {
+            name = records.next().context("invalid Git record")?;
+        }
+        let (Ok(name), true) = (std::str::from_utf8(name), fields[1].starts_with("100")) else {
+            continue;
+        };
+        // The file in the folder tells cheaply that there is nothing to see.
+        let path = Path::new(name);
+        let on_disk = repo.root.join(path);
+        if !fs::symlink_metadata(&on_disk).is_ok_and(|meta| meta.is_file()) {
+            continue;
+        }
+        let mut start = Vec::new();
+        let Ok(file) = fs::File::open(on_disk) else {
+            continue;
+        };
+        file.take(4096).read_to_end(&mut start)?;
+        if crate::message::misplaced(path, &start).is_none() {
+            continue;
+        }
+        let committed = blob(fields[3])?;
+        let Some((used, right)) = crate::message::misplaced(path, &committed) else {
+            continue;
+        };
+        if !fields[2].bytes().all(|digit| digit == b'0')
+            && crate::message::misplaced(path, &blob(fields[2])?).is_some()
+        {
+            continue;
+        }
+        found.push(MisplacedNote {
+            path: name.into(),
+            used,
+            right,
+        });
+    }
+    Ok(found)
+}
+
 const MAY_BE_EMPTY: &str = "PARADOX_MAY_BE_EMPTY";
 
 /// Git decides that there is something to commit before the notes are taken

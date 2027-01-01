@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use paradox_core::{repo::Repo, store::LoopStore};
 use std::ffi::OsString;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A busy store must not keep somebody's commit waiting for long.
 fn open_soon(repo: Repo) -> Result<LoopStore> {
@@ -327,6 +327,7 @@ pub fn commit(args: &[OsString], index: usize, file: Option<usize>) -> Result<i3
     }
     // An unrecognized Git spelling must not disable our own stripper.
     commit_args.insert(separator.unwrap_or(commit_args.len()), "--verify".into());
+    let before = repo.clone();
     let outcome = paradox_core::commit::execute_commit(
         repo,
         &std::env::current_exe()?,
@@ -339,7 +340,55 @@ pub fn commit(args: &[OsString], index: usize, file: Option<usize>) -> Result<i3
         false,
     )?;
     drop(pathspec_input);
+    if outcome.code == 0
+        && let Err(error) = warn_about_misplaced_notes(&before)
+    {
+        paradox_core::store::log_at(&before.store, &format!("note check: {error:#}"));
+    }
     Ok(outcome.code)
+}
+
+/// Only says what happened and how to take it back; nothing is changed.
+fn warn_about_misplaced_notes(before: &Repo) -> Result<()> {
+    let repo = before.clone().refreshed_head()?;
+    if repo.head.is_empty() || repo.head == before.head {
+        return Ok(());
+    }
+    let notes: Vec<_> = paradox_core::commit::misplaced_notes(&repo)?
+        .into_iter()
+        .filter(|note| !note.path.contains(char::is_control))
+        .collect();
+    if notes.is_empty() {
+        return Ok(());
+    }
+    let mut again = String::new();
+    for note in &notes {
+        eprintln!(
+            "paradox: the first line of {} was committed too: \"{}\" is not a note in this kind of file. Use \"{}\" there.",
+            note.path, note.used, note.right
+        );
+        // The command has to work from the folder the person is in.
+        let path = match Path::new(&note.path).strip_prefix(&repo.prefix) {
+            Ok(path) => path.to_string_lossy().replace('\\', "/"),
+            Err(_) => format!(":/{}", note.path),
+        };
+        let plain = |c: char| c.is_alphanumeric() || "/._-:".contains(c);
+        again.push(' ');
+        if path.chars().all(plain) && !path.starts_with('-') {
+            again.push_str(&path);
+        } else {
+            again.push_str(&paradox_core::setup::shell_quote(&path));
+        }
+    }
+    let line = if notes.len() == 1 {
+        "that line"
+    } else {
+        "those lines"
+    };
+    eprintln!(
+        "To take it back before you push, delete {line} and run:\n  paradox commit --amend --no-edit{again}"
+    );
+    Ok(())
 }
 
 fn pathspec_stdin() -> Result<tempfile::NamedTempFile> {

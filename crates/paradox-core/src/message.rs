@@ -23,12 +23,16 @@ pub fn message_line(bytes: &[u8]) -> &[u8] {
 /// A note must be a comment in its kind of file. Elsewhere the same characters
 /// are real content, such as `--> file:3` in a text file, and have to stay.
 fn comment_style(path: &Path, opening: &str) -> bool {
+    comment_styles(path).contains(&opening)
+}
+
+fn comment_styles(path: &Path) -> &'static [&'static str] {
     let extension = path
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let styles: &[&str] = match extension.as_str() {
+    match extension.as_str() {
         "json" | "log" | "csv" | "tsv" | "patch" | "diff" | "hs" | "lhs" => &[],
         "txt" | "text" | "rst" | "adoc" | "org" => &["//>"],
         "html" | "htm" | "xhtml" | "md" | "markdown" | "mdx" | "xml" | "svg" | "xaml" => &["<!-->"],
@@ -44,8 +48,33 @@ fn comment_style(path: &Path, opening: &str) -> bool {
         | "yaml" | "toml" | "ex" | "exs" | "jl" | "ps1" | "tcl" | "cmake" | "mk" | "env" => &["#>"],
         "css" => &["/*>"],
         _ => &["//>", "#>", "/*>", "<!-->"],
+    }
+}
+
+/// A first line that was surely meant as a note, but is none in this kind of
+/// file: how it was written, and how a note is written there.
+pub fn misplaced(path: &Path, bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    let line = message_line(bytes);
+    let used = ["//>", "#>"]
+        .into_iter()
+        .find(|opening| line.starts_with(opening.as_bytes()))?;
+    let said = &line[used.len()..];
+    let right = comment_styles(path);
+    if right.is_empty()
+        || right.contains(&used)
+        || !said.first()?.is_ascii_whitespace()
+        || said.trim_ascii().is_empty()
+        || used == "//>" && said.trim_ascii_start().starts_with(b"using ")
+    {
+        return None;
+    }
+    let right = match right[0] {
+        "--" => "-->",
+        "/*>" => "/*> ... */",
+        "<!-->" => "<!--> ... -->",
+        other => other,
     };
-    styles.contains(&opening)
+    Some((used, right))
 }
 
 /// Shared grammar for capture and the staged-content stripper added in M4.
