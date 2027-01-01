@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use chrono::{DateTime, Local, NaiveTime, SecondsFormat, TimeZone, Utc};
+use chrono::{DateTime, Local, NaiveTime, TimeZone, Utc};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -82,8 +82,12 @@ struct WritingMarker {
 }
 
 pub fn absolute_time(ts: i64) -> String {
+    // Local, as `rewind --at` takes it.
     DateTime::<Utc>::from_timestamp_millis(ts)
-        .map(|value| value.to_rfc3339_opts(SecondsFormat::Millis, true))
+        .map(|value| {
+            let value = value.with_timezone(&Local);
+            value.format("%Y-%m-%d %H:%M:%S").to_string()
+        })
         .unwrap_or_else(|| format!("{ts} ms Unix"))
 }
 
@@ -505,7 +509,9 @@ impl LoopStore {
                 &format!("commit {}", &commit[..commit.len().min(12)]),
             );
         }
-        bail!("no recorded version at or before that time for {path:?}; choose HEAD or a loop ID")
+        bail!(
+            "{path:?} has no saved version from that time or earlier; `paradox loops` shows what there is"
+        )
     }
 
     /// A safety copy holds what was there before going back. From that moment on
@@ -607,7 +613,7 @@ impl LoopStore {
                 .into_iter()
                 .nth(at)
                 .map(Version::from_loop)
-                .context("no safety loop to undo to");
+                .context("nothing to undo: this file has not been rewound");
         }
         if !selector.is_empty() && selector.bytes().all(|byte| byte.is_ascii_digit()) {
             let id = selector.parse::<i64>().context("loop ID is out of range")?;
@@ -615,15 +621,21 @@ impl LoopStore {
                 .into_iter()
                 .find(|record| record.id == id)
                 .map(Version::from_loop)
-                .context("loop ID does not belong to this file and working tree");
+                .with_context(|| {
+                    format!("{path:?} has no version {id}; `paradox loops` shows its versions")
+                });
         }
         let mut matches = loops
             .into_iter()
             .filter(|record| record.message.contains(selector));
-        let record = matches.next().context("no matching loop message")?;
+        let record = matches.next().with_context(|| {
+            format!(
+                "{selector:?} is not a version of this file; use a number from `paradox loops`, a time ago such as 10m or 2h, or HEAD"
+            )
+        })?;
         ensure!(
             matches.next().is_none(),
-            "ambiguous loop message; choose an ID"
+            "several versions have that message; choose a number from `paradox loops`"
         );
         Ok(Version::from_loop(record))
     }
@@ -665,7 +677,10 @@ impl LoopStore {
     }
 
     fn read_working(&self, path: &str) -> Result<Working> {
-        ensure!(!self.denied(path), "path is excluded from loop storage");
+        ensure!(
+            !self.denied(path),
+            "Paradox never saves this file, because its name looks like it holds passwords or keys"
+        );
         if !self.valid_target(path)? {
             return Ok(Working {
                 bytes: Vec::new(),
@@ -677,7 +692,7 @@ impl LoopStore {
         let before = self.repo.regular_file(path)?.context("file changed type")?;
         ensure!(
             before.len() <= self.config.size_limit_bytes,
-            "file exceeds the loop size limit"
+            "the file is larger than the size limit"
         );
         let mut bytes = Vec::new();
         File::open(self.repo.root.join(path))?
@@ -699,7 +714,7 @@ impl LoopStore {
     pub fn version_bytes(&self, path: &str, version: &Version) -> Result<Vec<u8>> {
         ensure!(
             version.path == path && !self.denied(path),
-            "version/path mismatch or excluded path"
+            "Paradox never saves this file, because its name looks like it holds passwords or keys"
         );
         if version.deleted {
             return Ok(Vec::new());
@@ -783,7 +798,7 @@ impl LoopStore {
                 "UPDATE loops SET pinned=?1 WHERE id=?2 AND worktree=?3",
                 params![pinned, id, self.repo.worktree]
             )? == 1,
-            "loop ID is not in this working tree"
+            "there is no version with that number in this project"
         );
         Ok(())
     }
@@ -852,13 +867,13 @@ impl LoopStore {
                 let current = self.read_working(&path)?;
                 ensure!(
                     !current.bytes.iter().take(8192).any(|byte| *byte == 0),
-                    "binary file is excluded from safety loops"
+                    "it is not a text file"
                 );
                 let version = self.at_time(&path, at, &commit)?;
                 let target = self.version_bytes(&path, &version)?;
                 ensure!(
                     !target.iter().take(8192).any(|byte| *byte == 0),
-                    "binary target cannot be safely undone"
+                    "the version from then is not text"
                 );
                 if current.deleted == version.deleted && current.bytes == target {
                     return Ok(None);
@@ -930,8 +945,13 @@ impl LoopStore {
             ensure!(unique.insert(&plan.path), "duplicate file in rewind plan");
             ensure!(plan.path == plan.version.path, "version/path mismatch");
             ensure!(
+                !self.denied(&plan.path),
+                "nothing was changed: Paradox never saves this file, because its name looks like it holds passwords or keys"
+            );
+            ensure!(
                 self.known_rewind_path(&plan.path, &plan.version)?,
-                "path has no tracked history; use paradox track before creating loops"
+                "{:?} has no saved version yet; `paradox track` adds a file that Git does not track",
+                plan.path
             );
             ensure!(
                 !matches!(plan.version.source, Source::Working),
@@ -940,6 +960,7 @@ impl LoopStore {
         }
         let mut protected = Vec::new();
         let mut safety = Vec::new();
+        let mut started = false;
         let result = (|| -> Result<Vec<(String, i64)>> {
             for plan in plans {
                 if let Some(id) = plan.version.id {
@@ -959,7 +980,7 @@ impl LoopStore {
                 let target = self.version_bytes(&plan.path, &plan.version)?;
                 ensure!(
                     !target.iter().take(8192).any(|byte| *byte == 0),
-                    "binary targets cannot be safely undone; rewind refused"
+                    "that version is not text, so going back could not be undone"
                 );
                 let _ = self.read_working(&plan.path)?;
             }
@@ -967,7 +988,7 @@ impl LoopStore {
                 let current = self.read_working(&plan.path)?;
                 ensure!(
                     !current.bytes.iter().take(8192).any(|byte| *byte == 0),
-                    "cannot protect a binary file; rewind refused"
+                    "the file is not text, so Paradox cannot keep a copy of it first"
                 );
                 let hash = blake3::hash(&current.bytes).to_hex().to_string();
                 let id = self.save_loop(NewLoop {
@@ -1009,6 +1030,7 @@ impl LoopStore {
                 });
                 let temp =
                     self.writing_marker(&plan.path, &hash, plan.version.deleted, restored.clone())?;
+                started = true;
                 crate::fault("before_rewind_write");
                 let destination = self.repo.root.join(&plan.path);
                 let existed = self.valid_target(&plan.path)?;
@@ -1056,9 +1078,11 @@ impl LoopStore {
         if result.is_err() {
             self.log("rewind stopped; each changed file retains a before-rewind safety loop");
         }
-        result.context(
-            "rewind stopped; each completed file has a safety loop (use rewind <file> undo)",
-        )
+        result.context(if started {
+            "rewind stopped; each completed file has a safety loop (use rewind <file> undo)"
+        } else {
+            "nothing was changed"
+        })
     }
 
     pub fn rewind_file(&mut self, input: &Path, selector: &str) -> Result<i64> {
@@ -1066,7 +1090,7 @@ impl LoopStore {
             selector != "working",
             "choose a stored version to rewind to"
         );
-        let path = self.repo.relative(input)?;
+        let path = self.repo.git_name(self.repo.relative(input)?)?;
         self.refresh_git_changes()?;
         // Resolve immutable targets before a fallback scan can evict old data.
         let version = self.resolve(&path, selector)?;

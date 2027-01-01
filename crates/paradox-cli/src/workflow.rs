@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use paradox_core::{repo::Repo, store::LoopStore};
 use std::ffi::OsString;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A busy store must not keep somebody's commit waiting for long.
 fn open_soon(repo: Repo) -> Result<LoopStore> {
@@ -38,7 +38,7 @@ pub fn hook(event: &str, globals: &[OsString]) -> Result<()> {
             if !files.is_empty() {
                 ensure!(
                     !paradox_core::commit::only_notes_were_staged(&repo)?,
-                    "nothing to commit, only private notes changed. To amend a commit, use `git commit --amend` without -a"
+                    "nothing to commit, only private notes changed. A first line such as `//> fix login` stays in your file and out of commits. To amend a commit, use `git commit --amend` without -a"
                 );
                 let more = files.len().saturating_sub(5);
                 let more = if more > 0 {
@@ -127,37 +127,80 @@ pub fn init(args: &[OsString], index: usize) -> Result<i32> {
     }
     ensure!(guide.is_none(), "--guide-path requires --print-agent-rule");
     let mut globals = args[..index].to_vec();
-    if !rest.is_empty() || Repo::discover(&globals).is_err() {
+    let there = Repo::discover(&globals);
+    // git init's optional directory is the last non-option after value flags.
+    let mut target = None;
+    let mut skip = false;
+    for arg in &rest {
+        if skip {
+            skip = false;
+            continue;
+        }
+        let text = arg.to_string_lossy();
+        if matches!(
+            text.as_ref(),
+            "--template"
+                | "--initial-branch"
+                | "-b"
+                | "--object-format"
+                | "--ref-format"
+                | "--separate-git-dir"
+        ) {
+            skip = true;
+        } else if !text.starts_with('-') {
+            target = Some(arg.clone());
+        }
+    }
+    if target.as_ref().is_none_or(|target| target == ".")
+        && let Err(error) = there
+    {
+        // A project that Git refuses or cannot read must not get a second one
+        // inside it.
+        let mut ask = globals.clone();
+        ask.extend(["rev-parse", "--git-dir"].map(OsString::from));
+        let answer = paradox_core::git::command(&ask)
+            .env("LC_ALL", "C")
+            .output()
+            .map_err(paradox_core::git::cannot_start)?;
+        ensure!(
+            !answer.status.success()
+                && String::from_utf8_lossy(&answer.stderr).contains("not a git repository"),
+            "{error:#}"
+        );
+        // Git says the same about a damaged project, or one whose main part is
+        // out of reach.
+        let mut folder = std::env::current_dir()?;
+        let mut options = globals.iter();
+        while let Some(option) = options.next() {
+            if option == "-C"
+                && let Some(next) = options.next()
+            {
+                folder.push(next);
+            }
+        }
+        if let Some(broken) = folder
+            .ancestors()
+            .find(|folder| folder.join(".git").exists())
+        {
+            anyhow::bail!(
+                "nothing was set up: {} already belongs to a Git project that Git cannot open. Git says: {}",
+                broken.display(),
+                String::from_utf8_lossy(&answer.stderr).trim()
+            );
+        }
+    }
+    let created = rest.is_empty() && Repo::discover(&globals).is_err();
+    if !rest.is_empty() || created {
         ensure!(!uninstall, "uninstall requires an existing repository");
         let mut command = globals.clone();
+        if created {
+            command.extend(["-c", "advice.defaultBranchName=false"].map(OsString::from));
+        }
         command.push("init".into());
         command.extend(rest.iter().cloned());
         let status = paradox_core::git::command(&command).status()?;
         if !status.success() {
             return Ok(status.code().unwrap_or(1));
-        }
-        // git init's optional directory is the last non-option after value flags.
-        let mut target = None;
-        let mut skip = false;
-        for arg in &rest {
-            if skip {
-                skip = false;
-                continue;
-            }
-            let text = arg.to_string_lossy();
-            if matches!(
-                text.as_ref(),
-                "--template"
-                    | "--initial-branch"
-                    | "-b"
-                    | "--object-format"
-                    | "--ref-format"
-                    | "--separate-git-dir"
-            ) {
-                skip = true;
-            } else if !text.starts_with('-') {
-                target = Some(arg.clone());
-            }
         }
         if let Some(target) = target {
             globals.extend([OsString::from("-C"), target]);
@@ -171,10 +214,35 @@ pub fn init(args: &[OsString], index: usize) -> Result<i32> {
         }
         println!("Paradox hooks and owned editor/AI entries removed; loops retained.");
     } else {
+        let files = [
+            ".vscode/settings.json",
+            ".vscode/extensions.json",
+            ".claude/settings.json",
+        ]
+        .map(|name| (name, repo.root.join(name)));
+        let before = files.each_ref().map(|(_, path)| std::fs::read(path).ok());
         paradox_core::setup::install(repo, &std::env::current_exe()?)?;
+        if created {
+            println!("This folder was not a Git project, so Paradox made it one.");
+        }
         println!(
-            "Paradox initialized: editor/AI capture and Git hooks configured. Nothing is started automatically."
+            "Paradox is set up. It keeps saves of files that Git tracks:\n  \
+             VS Code, Cursor  once the extension \"Run on Save\" (emeraldwalk.runonsave) is installed\n  \
+             Claude Code      files changed with its edit tools, not by shell commands\n  \
+             anything else    while `paradox watch --background` runs; it stops when nothing happens for a while"
         );
+        let changed: Vec<_> = files
+            .iter()
+            .zip(before)
+            .filter(|((_, path), before)| std::fs::read(path).ok() != *before)
+            .map(|((name, _), _)| *name)
+            .collect();
+        if !changed.is_empty() {
+            println!("Written in your project: {}", changed.join(", "));
+        }
+        if created {
+            println!("Git tracks no files here yet. To start: paradox commit -m \"start\"");
+        }
     }
     Ok(0)
 }
@@ -296,7 +364,10 @@ pub fn commit(args: &[OsString], index: usize, file: Option<usize>) -> Result<i3
             needs_value
         }) {
             i += 1;
-            let value = args.get(i).context("commit option requires a value")?;
+            let Some(value) = args.get(i) else {
+                eprintln!("paradox: commit option requires a value: {text}");
+                return Ok(129); // As Git does.
+            };
             commit_args.push(value.clone());
             if text == "--pathspec-from-file" {
                 if value == "-" {
@@ -324,6 +395,7 @@ pub fn commit(args: &[OsString], index: usize, file: Option<usize>) -> Result<i3
     }
     // An unrecognized Git spelling must not disable our own stripper.
     commit_args.insert(separator.unwrap_or(commit_args.len()), "--verify".into());
+    let before = repo.clone();
     let outcome = paradox_core::commit::execute_commit(
         repo,
         &std::env::current_exe()?,
@@ -336,7 +408,55 @@ pub fn commit(args: &[OsString], index: usize, file: Option<usize>) -> Result<i3
         false,
     )?;
     drop(pathspec_input);
+    if outcome.code == 0
+        && let Err(error) = warn_about_misplaced_notes(&before)
+    {
+        paradox_core::store::log_at(&before.store, &format!("note check: {error:#}"));
+    }
     Ok(outcome.code)
+}
+
+/// Only says what happened and how to take it back; nothing is changed.
+fn warn_about_misplaced_notes(before: &Repo) -> Result<()> {
+    let repo = before.clone().refreshed_head()?;
+    if repo.head.is_empty() || repo.head == before.head {
+        return Ok(());
+    }
+    let notes: Vec<_> = paradox_core::commit::misplaced_notes(&repo)?
+        .into_iter()
+        .filter(|note| !note.path.contains(char::is_control))
+        .collect();
+    if notes.is_empty() {
+        return Ok(());
+    }
+    let mut again = String::new();
+    for note in &notes {
+        eprintln!(
+            "paradox: the first line of {} was committed too: \"{}\" is not a note in this kind of file. Use \"{}\" there.",
+            note.path, note.used, note.right
+        );
+        // The command has to work from the folder the person is in.
+        let path = match Path::new(&note.path).strip_prefix(&repo.prefix) {
+            Ok(path) => path.to_string_lossy().replace('\\', "/"),
+            Err(_) => format!(":/{}", note.path),
+        };
+        let plain = |c: char| c.is_alphanumeric() || "/._-:".contains(c);
+        again.push(' ');
+        if path.chars().all(plain) && !path.starts_with('-') {
+            again.push_str(&path);
+        } else {
+            again.push_str(&paradox_core::setup::shell_quote(&path));
+        }
+    }
+    let line = if notes.len() == 1 {
+        "that line"
+    } else {
+        "those lines"
+    };
+    eprintln!(
+        "To take it back before you push, delete {line} and run:\n  paradox commit --amend --no-edit{again}"
+    );
+    Ok(())
 }
 
 fn pathspec_stdin() -> Result<tempfile::NamedTempFile> {
@@ -346,4 +466,22 @@ fn pathspec_stdin() -> Result<tempfile::NamedTempFile> {
     std::io::copy(&mut std::io::stdin().lock(), &mut file)?;
     file.as_file().sync_all()?;
     Ok(file)
+}
+
+/// Git can pick what a continued rebase commits before any hook runs, so a
+/// private note has to be found here. The browser page makes the same check.
+pub fn note_in_rebase(args: &[OsString]) -> Option<String> {
+    let index = paradox_cli::dispatch::git_subcommand_index(args)?;
+    if args[index] != "rebase" || !args[index + 1..].iter().any(|arg| arg == "--continue") {
+        return None;
+    }
+    // Whatever is wrong with the project, Git itself says it better.
+    let repo = Repo::discover(&args[..index]).ok()?;
+    let notes = paradox_core::commit::staged_marker_paths(&repo).ok()?;
+    (!notes.is_empty()).then(|| {
+        format!(
+            "the rebase was not continued: a private note is staged in {}. Remove that line, stage the file again and continue.",
+            notes.join(", ")
+        )
+    })
 }

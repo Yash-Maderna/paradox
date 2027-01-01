@@ -8,13 +8,16 @@ use std::process::{Command, Stdio};
 #[derive(Parser)]
 #[command(
     name = "paradox watch",
-    about = "Manually watch tracked files for this session; never starts automatically"
+    about = "Save every change of tracked files while this runs"
 )]
 struct Options {
+    /// Keep running after this command ends
     #[arg(long, conflicts_with_all=["stop", "status", "session_child"])]
     background: bool,
+    /// Stop it
     #[arg(long, conflicts_with_all=["background", "status", "session_child"])]
     stop: bool,
+    /// Show whether it runs
     #[arg(long, conflicts_with_all=["background", "stop", "session_child"])]
     status: bool,
     #[arg(long, hide = true)]
@@ -98,13 +101,22 @@ fn detach() -> Result<()> {
 
 /// Never let a partial watch look like a complete one.
 fn uncovered(state: &paradox_core::watch::Status) -> String {
+    let skipped = if state.skipped == 0 {
+        String::new()
+    } else {
+        format!(
+            "\nNot watched: {} tracked files in folders like build or node_modules, or named by .gitignore; `paradox loop` saves them",
+            state.skipped
+        )
+    };
     if state.uncovered == 0 {
-        return String::new();
+        return skipped;
     }
-    format!(
-        "\nWARNING: {} folders are NOT watched, because the system allows no more watches; see watch-output.log",
-        state.uncovered
-    )
+    skipped
+        + &format!(
+            "\nWARNING: {} folders are NOT watched, because the system allows no more watches; see watch-output.log",
+            state.uncovered
+        )
 }
 
 pub fn run(args: &[OsString], index: usize) -> Result<i32> {
@@ -218,6 +230,33 @@ pub fn run(args: &[OsString], index: usize) -> Result<i32> {
         token
     } else {
         paradox_core::watch::session_token()?
+    };
+    // The folder the person was in can be deleted or renamed, also by a branch
+    // switch. Git would then fail in it, and nothing would be saved any more.
+    let mut globals = Vec::new();
+    let mut options = args[..index].iter();
+    while let Some(option) = options.next() {
+        match option.to_str() {
+            Some("-C") => {
+                options.next();
+            }
+            Some("-c") => {
+                globals.push(option.clone());
+                globals.extend(options.next().cloned());
+            }
+            Some(text) if text.starts_with("-C") => {}
+            _ => globals.push(option.clone()),
+        }
+    }
+    let own_places = globals
+        .iter()
+        .any(|option| option.to_string_lossy().starts_with("--"));
+    let repo = if own_places {
+        repo // Such a path can depend on the folder; leave everything as given.
+    } else {
+        globals.extend([OsString::from("-C"), repo.root.as_os_str().to_owned()]);
+        std::env::set_current_dir(&repo.root)?;
+        Repo::discover(&globals)?
     };
     paradox_core::watch::run(repo, token)?;
     Ok(0)

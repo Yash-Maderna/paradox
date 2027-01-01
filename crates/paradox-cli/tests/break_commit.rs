@@ -97,11 +97,8 @@ fn a_renamed_project_keeps_its_copies_hooks_and_clean_uninstall() {
         own
     );
     assert!(!new.join(".git/hooks/post-commit").exists());
-    assert!(
-        !fs::read_to_string(new.join(".claude/settings.json"))
-            .unwrap()
-            .contains("paradox")
-    );
+    // Paradox made this file, so it goes again.
+    assert!(!new.join(".claude/settings.json").exists());
 }
 
 #[test]
@@ -138,6 +135,40 @@ fn a_commit_that_does_not_happen_leaves_the_staged_selection_alone() {
     }
     ok(px(root, &["commit", "-qm", "everything"]));
     assert_eq!(git(root, &["show", "HEAD:a.ts"]), "not yet\n");
+}
+
+#[test]
+fn giving_up_a_commit_keeps_what_was_staged_while_the_editor_was_open() {
+    let root = started(&[("a.ts", "base\n"), ("b.ts", "base\n")]);
+    let root = root.path();
+    let commit = |editor: &str| {
+        let output = command(root, env!("CARGO_BIN_EXE_paradox"))
+            .args(["commit", "a.ts"])
+            .env("GIT_EDITOR", editor)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+    };
+    fs::write(root.join("a.ts"), "//> note\nmine\n").unwrap();
+    commit("true");
+    assert_eq!(git(root, &["diff", "--cached", "--name-only"]), "");
+    let commit_all = |editor: &str| {
+        let output = command(root, env!("CARGO_BIN_EXE_paradox"))
+            .arg("commit")
+            .env("GIT_EDITOR", editor)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+    };
+    commit_all("true");
+    assert_eq!(git(root, &["diff", "--cached", "--name-only"]), "");
+    fs::write(root.join("later.ts"), "later\n").unwrap();
+    git(root, &["add", "later.ts"]);
+    commit_all("printf 'chosen\\n' > b.ts && git add b.ts && true");
+    assert_eq!(git(root, &["show", ":b.ts"]), "chosen\n");
+    assert_eq!(git(root, &["show", ":later.ts"]), "later\n");
 }
 
 #[test]
@@ -346,4 +377,270 @@ fn the_hook_without_its_program_knows_notes_from_real_text() {
             git(root, &["reset", "-q", "--hard", "HEAD"]);
         }
     }
+}
+
+#[test]
+fn uninstalling_takes_away_the_lists_it_made_but_nothing_else() {
+    let root = started(&[]);
+    let root = root.path();
+    fs::create_dir(root.join(".vscode")).unwrap();
+    let settings = "{\n  // mine\n  \"editor.tabSize\": 2\n}\n";
+    fs::write(root.join(".vscode/settings.json"), settings).unwrap();
+    let empty = "{\n  \"recommendations\": []\n}\n";
+    fs::write(root.join(".vscode/extensions.json"), empty).unwrap();
+    ok(px(root, &["init"]));
+    ok(px(root, &["init"]));
+    assert!(root.join(".claude/settings.json").exists());
+    ok(px(root, &["init", "--uninstall"]));
+    let after = fs::read_to_string(root.join(".vscode/settings.json")).unwrap();
+    assert!(after.contains("// mine") && after.contains("tabSize"));
+    assert!(!after.contains("runonsave"), "{after}");
+    let after = fs::read_to_string(root.join(".vscode/extensions.json")).unwrap();
+    assert!(after.contains("\"recommendations\""), "{after}");
+    assert!(!root.join(".claude/settings.json").exists());
+}
+
+#[test]
+fn a_commit_option_without_its_value_ends_like_git() {
+    let root = started(&[]);
+    let output = px(root.path(), &["commit", "-m"]);
+    assert_eq!(output.status.code(), Some(129));
+}
+
+#[test]
+fn a_note_written_the_wrong_way_is_named_once_and_can_be_taken_back() {
+    let root = started(&[
+        ("old.py", "//> was always here\nx = 1\n"),
+        ("text.py", "x = 1\n"),
+    ]);
+    let root = root.path();
+    fs::create_dir(root.join("sub dir")).unwrap();
+    fs::write(root.join("old.py"), "//> was always here\nx = 2\n").unwrap();
+    fs::write(root.join("text.py"), "x = (\n//> in a text\n)\n").unwrap();
+    fs::write(root.join("page.md"), "#> quoted\n").unwrap();
+    fs::write(root.join("data.json"), "//> comment\n{}\n").unwrap();
+    fs::write(root.join("right.py"), "#> fine\nx = 1\n").unwrap();
+    let output = px(root, &["commit", "-qm", "one"]);
+    let said = errors(&output);
+    assert!(output.status.success());
+    assert_eq!(said.matches("was committed too").count(), 1, "{said}");
+    assert!(
+        said.contains("page.md") && said.contains("<!--> ... -->"),
+        "{said}"
+    );
+
+    let cart = root.join("sub dir/cart.py");
+    fs::write(&cart, "//> secret thought\nx = 3\n").unwrap();
+    fs::write(root.join("other.ts"), "other\n").unwrap();
+    let output = px(&root.join("sub dir"), &["commit", "-qm", "two"]);
+    let said = errors(&output);
+    assert!(said.contains("sub dir/cart.py"), "{said}");
+    assert!(
+        said.ends_with("  paradox commit --amend --no-edit cart.py\n"),
+        "{said}"
+    );
+    // Exactly what the message says.
+    fs::write(&cart, "x = 3\n").unwrap();
+    let output = px(
+        &root.join("sub dir"),
+        &["commit", "--amend", "--no-edit", "cart.py"],
+    );
+    assert!(output.status.success());
+    assert!(!errors(&output).contains("was committed too"));
+    assert_eq!(git(root, &["show", "HEAD:sub dir/cart.py"]), "x = 3\n");
+    assert_eq!(git(root, &["show", "HEAD:other.ts"]), "other\n");
+    assert!(!git(root, &["log", "-p"]).contains("secret thought"));
+}
+
+#[test]
+fn init_does_not_make_a_second_project_inside_one_that_git_refuses() {
+    let root = started(&[]);
+    let root = root.path();
+    fs::create_dir(root.join("sub")).unwrap();
+    let output = command(&root.join("sub"), env!("CARGO_BIN_EXE_paradox"))
+        .arg("init")
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(errors(&output).contains("dubious ownership"));
+    assert!(!root.join("sub/.git").exists());
+    // Where there is none yet, it still makes one.
+    let fresh = tempfile::tempdir().unwrap();
+    ok(px(fresh.path(), &["init"]));
+    assert!(fresh.path().join(".git").is_dir());
+}
+
+#[test]
+fn notes_are_taken_out_of_many_files_at_once() {
+    let root = started(&[]);
+    let root = root.path();
+    for i in 0..400 {
+        let text = match i % 4 {
+            0 => format!("//> note {i}\ncode {i}\n"),
+            1 => format!("code {i}\n"),
+            2 => String::new(),
+            _ => "x".repeat(70_000 + i),
+        };
+        fs::write(root.join(format!("f{i}.ts")), text).unwrap();
+    }
+    fs::write(root.join("big.ts"), "y\n".repeat(5_000_000)).unwrap();
+    fs::write(root.join("mac.ts"), "//> old mac note\rcode\rmore\n").unwrap();
+    fs::write(root.join("z.ts"), "//> after the big one\nz\n").unwrap();
+    ok(px(root, &["commit", "-qm", "many"]));
+    for i in (0..400).step_by(4) {
+        let name = format!("HEAD:f{i}.ts");
+        assert_eq!(git(root, &["show", &name]), format!("code {i}\n"));
+    }
+    assert_eq!(git(root, &["show", "HEAD:f1.ts"]), "code 1\n");
+    assert_eq!(git(root, &["show", "HEAD:f2.ts"]), "");
+    assert_eq!(git(root, &["show", "HEAD:f3.ts"]).len(), 70_003);
+    assert_eq!(git(root, &["show", "HEAD:big.ts"]).len(), 10_000_000);
+    assert_eq!(git(root, &["show", "HEAD:mac.ts"]), "code\rmore\n");
+    assert_eq!(git(root, &["show", "HEAD:z.ts"]), "z\n");
+}
+
+#[cfg(unix)]
+fn interrupted(root: &Path, slow_hook: &str) {
+    use std::os::unix::process::CommandExt;
+    hook(
+        &root.join(".git/hooks").join(slow_hook),
+        "#!/bin/sh\ntouch .git/slow\nexec sleep 60\n",
+    );
+    let started = std::time::Instant::now();
+    let mut child = command(root, env!("CARGO_BIN_EXE_paradox"))
+        .args(["commit", "-m", "x"])
+        .stdin(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    while !root.join(".git/slow").exists() {
+        assert!(started.elapsed().as_secs() < 30);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let group = format!("-{}", child.id());
+    let kill = Command::new("kill").args(["-INT", "--", &group]).status();
+    assert!(kill.unwrap().success());
+    child.wait().unwrap();
+    assert!(started.elapsed().as_secs() < 50);
+    assert!(!root.join(".git/index.lock").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_during_a_commit_keeps_the_chosen_staging_and_no_lock() {
+    let root = started(&[("a.ts", "base\n")]);
+    let root = root.path();
+    fs::write(root.join("a.ts"), "chosen\n").unwrap();
+    git(root, &["add", "a.ts"]);
+    fs::write(root.join("a.ts"), "//> note\nnot yet\n").unwrap();
+    interrupted(root, "pre-commit");
+    assert_eq!(git(root, &["show", ":a.ts"]), "chosen\n");
+    assert_eq!(git(root, &["log", "--format=%s"]).lines().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_after_the_commit_was_made_does_not_stage_its_opposite() {
+    let root = started(&[("a.ts", "base\n")]);
+    let root = root.path();
+    fs::write(root.join("a.ts"), "changed\n").unwrap();
+    interrupted(root, "post-commit");
+    assert_eq!(git(root, &["log", "--format=%s"]).lines().count(), 2);
+    assert_eq!(git(root, &["diff", "--cached", "--name-only"]), "");
+}
+
+#[test]
+fn init_does_not_make_a_second_project_inside_a_damaged_one() {
+    let root = started(&[]);
+    let root = root.path();
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(root.join(".git/HEAD"), "").unwrap();
+    for args in [vec!["init"], vec!["init", "."], vec!["init", "-b", "main"]] {
+        let output = px(&root.join("sub"), &args);
+        assert!(!output.status.success());
+        assert!(
+            errors(&output).contains("Git cannot open"),
+            "{}",
+            errors(&output)
+        );
+    }
+    assert!(!root.join("sub/.git").exists());
+}
+
+#[test]
+fn an_older_save_command_is_replaced_by_the_new_one() {
+    let root = started(&[]);
+    let root = root.path();
+    ok(px(root, &["init"]));
+    // As the earlier version wrote it.
+    let safe = "^[^$`\\\"]*$";
+    for file in [root.join(".vscode/settings.json"), {
+        let name = git(root, &["rev-parse", "--absolute-git-dir"]);
+        let store = Path::new(name.trim()).join("paradox");
+        fs::read_dir(store)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                name.starts_with("setup-") && name != "setup-hooks.json"
+            })
+            .unwrap()
+    }] {
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains(safe), "{text}");
+        fs::write(&file, text.replace(safe, ".*")).unwrap();
+    }
+    ok(px(root, &["init"]));
+    let text = fs::read_to_string(root.join(".vscode/settings.json")).unwrap();
+    assert_eq!(text.matches("paradox loop").count(), 1, "{text}");
+    assert!(text.contains(safe), "{text}");
+    ok(px(root, &["init", "--uninstall"]));
+    assert!(!root.join(".vscode/settings.json").exists());
+}
+
+#[test]
+fn a_copy_of_a_project_with_its_settings_is_known_as_set_up() {
+    let root = started(&[]);
+    let root = root.path();
+    ok(px(root, &["init"]));
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "settings"]);
+    let place = tempfile::tempdir().unwrap();
+    let copy = place.path().join("copy");
+    git(
+        root,
+        &[
+            "clone",
+            "-q",
+            root.to_str().unwrap(),
+            copy.to_str().unwrap(),
+        ],
+    );
+    ok(px(&copy, &["init"]));
+    let repo = Repo::discover(&["-C".into(), copy.as_os_str().to_owned()]).unwrap();
+    let overview = paradox_core::ui_loops::overview(repo).unwrap();
+    assert_eq!(overview["protection"]["state"], "hooks");
+    ok(px(&copy, &["init", "--uninstall"]));
+    // The settings belong to the project, not to this copy.
+    assert!(copy.join(".claude/settings.json").exists());
+    let repo = Repo::discover(&["-C".into(), copy.as_os_str().to_owned()]).unwrap();
+    let overview = paradox_core::ui_loops::overview(repo).unwrap();
+    assert_eq!(overview["protection"]["state"], "off");
+}
+
+#[test]
+fn a_very_long_list_of_waiting_files_becomes_a_look_at_everything() {
+    let root = started(&[("a.ts", "base\n")]);
+    let root = root.path();
+    drop(store(root));
+    fs::write(root.join("a.ts"), "changed\n").unwrap();
+    let repo = Repo::discover(&["-C".into(), root.as_os_str().to_owned()]).unwrap();
+    let names: Vec<_> = (0..900)
+        .map(|i| std::path::PathBuf::from(format!("{i}-{}.ts", "n".repeat(90))))
+        .collect();
+    paradox_core::pending::enqueue(&repo, &names).unwrap();
+    fs::write(root.join("first.txt"), "other\n").unwrap();
+    ok(px(root, &["loop", "first.txt"]));
+    assert_eq!(store(root).loops("a.ts").unwrap().len(), 1);
 }

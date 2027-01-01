@@ -266,3 +266,33 @@ fn ordinary_commit_message_hook_cannot_reintroduce_an_index_marker() {
     assert_eq!(git(p, &["show", "HEAD:a.ts"]), "resolved bytes\n");
     assert_eq!(fs::read(p.join("a.ts")).unwrap(), working);
 }
+
+#[test]
+fn continuing_a_rebase_in_the_terminal_keeps_a_private_note_out() {
+    let root = fixture(Operation::Rebase);
+    let p = root.path();
+    let paradox = || {
+        Command::new(env!("CARGO_BIN_EXE_paradox"))
+            .current_dir(p)
+            .args(["rebase", "--continue"])
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", p.join("absent-global"))
+            .env("GIT_EDITOR", "true")
+            .output()
+            .unwrap()
+    };
+    let refused = paradox();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("a.ts"));
+    assert!(p.join(".git/rebase-merge").exists());
+    fs::write(p.join("a.ts"), "solved\n").unwrap();
+    git(p, &["add", "a.ts"]);
+    let done = paradox();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    assert!(!p.join(".git/rebase-merge").exists());
+    assert_eq!(git(p, &["show", "HEAD:a.ts"]), "solved\n");
+}

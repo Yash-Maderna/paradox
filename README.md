@@ -1,6 +1,6 @@
 # Paradox
 
-**Undo for the time between commits.** Paradox is a Git companion written in Rust. It keeps a local history of every save of a file, so you can go back to how the file was ten minutes ago, even if you never committed it.
+**Undo for the time between commits.** Paradox is a Git companion written in Rust. It keeps the saved versions of your files on your computer, so you can go back to how the file was ten minutes ago, even if you never committed it.
 
 It works next to Git, not instead of it. Git stays the source of truth, and every Git operation runs your installed Git.
 
@@ -8,34 +8,42 @@ It works next to Git, not instead of it. Git stays the source of truth, and ever
 
 ## What it does
 
-- **Remembers every save.** Your editor or AI agent saves a file, and Paradox keeps that version locally, inside `.git`.
+- **Remembers saves.** `paradox init` sets this up for Claude Code, and for VS Code and Cursor once their extension "Run on Save" is installed. With anything else, run `paradox watch --background` while you work: it keeps saves from any program. It stops after 30 minutes without changes, so start it again when you come back. It does not watch folders named `node_modules`, `target`, `dist`, `build`, `out` or `.next`. Versions stay on your computer, inside `.git`.
+- **Keeps files that Git tracks.** A new file is kept from your first `git add`, or after `paradox track FILE`.
 - **Compares and goes back.** See what changed between two saves, and rewind one file or all of them to a point in time. A rewind can itself be undone.
-- **Stays out of the way.** Any other command, like `paradox status`, goes straight to Git with the same arguments and exit code.
+- **Stays out of the way.** Other commands, like `paradox status`, go straight to Git with the same arguments and exit code.
 - **Shows Git in the browser.** Branches, merges, rebases, stashes, blame and conflicts, with a confirmation before anything destructive.
-- **Keeps secrets out.** Files on the secrets list, binary files and very large files are never stored.
+- **Keeps secrets out.** Files whose names are on the secrets list (such as `.env`), binary files and files over 2 MiB are never stored. A password typed into an ordinary file is stored like any other text.
+- **Cleans up after itself.** Old versions are removed after commits and when 500 MB are in use. `paradox pin NUMBER` keeps one for good.
+- **Lets you write notes to yourself.** A first line such as `//> fix login` (`#> fix login` in Python) names the saved version. It stays in your file, and `paradox commit` leaves it out. Plain `git commit` does too after `paradox init`, unless you use `--no-verify` or a hooks folder shared with others. In Markdown and HTML write `<!--> fix login -->`.
 
 ```text
-paradox init                             set it up for your editor and AI agent
-paradox loops src/app.ts                 every saved version of a file
+paradox init                             set it up for VS Code, Cursor and Claude Code
+paradox watch --background               keep saves from any program
+paradox loops src/app.ts                 the saved versions of a file
 paradox compare src/app.ts 10m working   what changed in the last 10 minutes
 paradox rewind src/app.ts 12             go back to version 12
 paradox rewind src/app.ts undo           undo that
 paradox rewind --at 14:30                every tracked file as it was at 14:30
+paradox commit -m "message"              commit all changes, new files too
+paradox ui                               all of this in your browser
 ```
+
+To take it out of a project: `paradox init --uninstall`. Saved versions stay in `.git/paradox` until you delete that folder.
 
 ## How fast it is
 
-Medians from the [last full test run](docs/milestones/M7.md), on GitHub's machines:
+Medians from the [last speed test](docs/milestones/M7.md), on GitHub's machines. The first row is one small file; many changed files at once take longer, above all on macOS.
 
 | | Linux | macOS | Windows |
 |---|---:|---:|---:|
 | Saving one version | 6 ms | 18 ms | 74 ms |
-| Scanning 50,000 files | 0.2 s | 0.2 s | 0.6 s |
+| Checking 50,000 files that did not change | 0.2 s | 0.2 s | 0.6 s |
 | Memory of the watcher after 10 idle minutes | 11 MB | 15 MB | 9 MB |
 
 ## Build it
 
-You need Git, Rust (stable) and Node.js. Windows also needs the Visual Studio C++ Build Tools.
+You need Git 2.31 or newer, Rust (stable) and Node.js. Windows also needs the Visual Studio C++ Build Tools.
 
 ```text
 cd frontend
@@ -45,7 +53,9 @@ cd ..
 cargo build --release
 ```
 
-The program is then `target/release/paradox`. On Windows, build with `--target x86_64-pc-windows-msvc`.
+The program is then `target/release/paradox`. On Windows, build with `--target x86_64-pc-windows-msvc`; it is then `target\x86_64-pc-windows-msvc\release\paradox.exe`.
+
+Put it on your PATH before you run `paradox init`: the editor and Claude Code call it by the name `paradox`.
 
 ## What's next
 

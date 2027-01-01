@@ -1,50 +1,24 @@
 # Paradox: full reference
 
-A Rust Git wrapper that will add local per-file loops and a browser Git UI.
-Git remains the source of truth; every Git operation uses the installed Git binary.
+Paradox keeps saved versions of single files next to Git and shows a project in
+the browser. Git remains the source of truth; every Git operation uses the
+installed Git.
 
-**Development status: M1–M7 complete, including M4.5. Implementation stopped at M7.**
-The [core brief amendments](amendments-core.md) are complete and tested.
-The [M7 acceptance report](milestones/M7.md) records the fully green
-Windows/macOS/Linux run and exact local Windows browser verification.
-M8, M9 and S (future cloud-system exploration) remain pending for later.
-The [M6 report](milestones/M6.md) records its accepted UI integration.
-The [contention benchmark](../benchmarks/pending.csv) records approved burst handoff
-limits: macOS 100 ms (78.886042 ms observed) and Windows 400 ms (299.6146 ms
-observed, with a tighter 360.53752 ms ceiling), with stored-baseline protection.
-The Windows burst exception uses the owner's delegated practical choice after
-fresh-runner durable-write variance exceeded 200 ms; normal saves retain 100 ms.
-Initial observations were debug
-tests; CI gates release timing and keeps all debug functional checks. The 15 ms lock timeout
-and durable writes remain unchanged.
-Capture and contention timing run once per OS on fresh hosted runners using
-the exact precompiled release binaries, without preceding compiler or browser
-disk activity. These checks retain the existing limits and baseline ceilings;
-they do not use retries or majority voting.
-See the [M1 verification report](milestones/M1.md) for measured results.
-The [M2 verification report](milestones/M2.md) records capture tests and timing gates.
-The [M3 verification report](milestones/M3.md) records history, rewind and tracking validation.
-This build implements the dispatcher, loop capture, per-file history, compare,
-undoable rewind, pins, tracking, setup, editor/AI hooks and commit handling.
-Functional and terminal checks pass on all three OSes. Pass-through timing uses
-201 interleaved samples per executable in each of three assessments; two must
-exceed the existing ceiling to fail. OS limits and stored baselines are unchanged.
-See the [M4 report](milestones/M4.md) for the accepted boundary exception.
-The [M4.5 report](milestones/M4.5.md) records the complete three-OS rerun:
-functional, terminal, concurrency, performance, audit and ten-minute idle gates
-all passed. Idle watcher RSS was 9.54 MB on Linux, 13.45 MB on macOS and 7.47 MB
-on Windows, with near-zero CPU. No new threshold exception was needed there.
-The Git UI is implemented through M7. From M8, `paradox ui` now opens on
+**Status:** everything described here works and is tested on Linux, Windows and
+macOS. There is no release yet. How each part was accepted, with its measured
+results, is in the [milestone reports](milestones) and the
+[contention benchmark](../benchmarks/pending.csv).
+
+`paradox ui` opens on
 **Go back**: one file's saved versions as a timeline, compared with the file as
 it is now or with another version, going back with a confirmation and an undo,
-and keeping a version. The all-files timeline and `--at` in the browser remain.
+and keeping a version. The page has no timeline of all files and no `--at` yet.
 The sign at the bottom left says whether saves are being kept. It reports a
 problem when a changed tracked file has no saved copy after 15 seconds, or when
 neither `paradox init` nor a watcher covers the project. **Fix it** saves the
 current files and starts `paradox watch --background`, which stops when idle as
 usual. Looking at the page never saves or sets up anything by itself.
-This is suitable for a controlled Git-backed trial; full release
-hardening remains in M9. Do not alias `git` to this development build yet.
+Do not alias `git` to Paradox.
 
 ## Build on GitHub (preferred for this project)
 
@@ -57,10 +31,6 @@ The macOS runner architecture is shown in the artifact name.
 The Linux artifact is built on the newest Ubuntu and needs a recent system and a
 processor with AVX2. Release downloads are built for older ones too.
 
-During M6, frontend development/builds use the owner's existing
-local Node/npm and local browser testing. The local Node version stays unchanged.
-Rust builds remain hosted; a minimal local Rust setup is permitted only if UI
-work actually needs it. No large C++/Windows SDK installation is planned.
 If Windows blocks a development binary launched through Node, see the
 [Windows development guide](WINDOWS_DEVELOPMENT.md) before changing settings.
 
@@ -68,17 +38,15 @@ Artifacts expire after seven days. The workflow supports manual runs as well as
 pushes and pull requests. GitHub Actions availability and billing depend on your
 repository and account; no paid build service has been enabled by this project.
 
-Development artifacts are uploaded after functional and terminal checks, before
-the performance gate. An artifact can therefore exist on a run whose timing gate
-failed; it does not mean the milestone's performance target passed.
+A download can exist although the browser, terminal or speed checks failed. Use one
+from a fully green run.
 
 ## Optional local build
 
 For contributors who choose to compile locally, install Git and Rust stable with
 rustfmt and clippy. On Windows, install Visual
-Studio C++ Build Tools with the Windows SDK. This is optional contributor setup;
-the owner continues to use GitHub for Rust builds. Node.js builds the embedded
-browser assets; the owner's local Node/npm installation stays unchanged.
+Studio C++ Build Tools with the Windows SDK. Node.js builds the embedded
+browser files.
 
 ```text
 cd frontend
@@ -106,7 +74,7 @@ paradox git commit -m "use plain Git"
 paradox --help
 ```
 
-## M1 behavior
+## Pass-through
 
 Pass-through commands preserve the original operating-system arguments and inherit
 stdin/stdout/stderr, environment and terminal handles. They do no repository scan
@@ -120,7 +88,6 @@ Unknown and incomplete global options are delegated to Git for validation.
 Paradox. `paradox git <args>` removes only the `git` escape token and preserves
 preceding global options.
 
-Commands reserved for future milestones return an explicit unavailable error.
 Use `paradox git commit` and `paradox git init` for pure Git behavior. Help
 requests for Git's `commit` and `init` still go to Git without doing setup.
 File-first commit routing recognizes explicit path syntax (a dot or path separator).
@@ -132,7 +99,7 @@ Pass-through reads no Paradox configuration unless the shared store contains
 `safety_enabled`. After changing the opt-in `safety_loop_commands` configuration,
 run `paradox init` or another owned store command to synchronize that flag.
 
-## Loop capture (M2)
+## Saving
 
 ```text
 paradox loop src/file.ts
@@ -168,18 +135,19 @@ at the same path continues its history; rewind can restore a pre-deletion versio
 Messages use `//>`, `#>`, `-->`, `-- >`, `;>`, `%>`, `/*> message */` or
 `<!--> message -->` on the first line. Shebang and standalone `<?php` files use
 line two. Closed markers must end on that line; code after a closing delimiter
-is not a marker. A style counts only where it is a comment in that kind of file:
+is not a marker. Many kinds of file accept only their own forms:
 `#>` is a note in Python but text in Markdown, and `.txt` files accept only `//>`.
+In kinds that Paradox does not know, and in C-like languages, `//>`, `#>`, `/*>`
+and `<!-->` all count, and that line is left out of commits.
+After `paradox commit`, a new first line such as `//> text` in a Python file is named with
+the right form and a way to take it back; plain `git commit` does not give this warning.
 Scala's `//> using` and markers without text are left alone. An unchanged message line gets an automatic diff label instead.
 JSON always gets an automatic label. No working file is edited by capture.
 Loop storage requires UTF-8 paths. Repository paths containing line breaks are
 refused because discovery output would be ambiguous; Git pass-through still
 preserves its original operating-system arguments.
 
-M4 adds commit-time marker stripping and editor/AI hook setup through explicit
-`paradox init`. M4.5 adds manually started `watch` sessions.
-
-## History and rewind (M3)
+## History and rewind
 
 ```text
 paradox loops src/file.ts
@@ -202,10 +170,10 @@ IDs and message substrings select versions of the named file in the current
 worktree. Ambiguous messages fail with a request to use an ID. Relative times
 accept seconds, minutes, hours or days (`30s`, `10m`, `2h`, `1d`), using the newest
 known loop or committed version at/before that time. Only commits that changed
-the file count, so committing other files never hides a newer save. The list includes UTC
+the file count, so committing other files never hides a newer save. The list includes local
 timestamps, relative ages, kinds, pins, provenance and the HEAD baseline.
 `compare` uses a unified diff, with colors on a terminal; `NO_COLOR` disables them.
-M5's `timeline` picker lists tracked files with uncommitted changes or a net
+The `timeline` picker lists tracked files with uncommitted changes or a net
 change since `HEAD~3` (the root commit when fewer ancestors exist). Type to
 filter, select with Enter, or cancel with Esc/Ctrl+C. Unborn repositories use
 only eligible uncommitted paths. Raw untracked directories are ignored. The
@@ -240,9 +208,10 @@ per worktree in `<git-common-dir>/paradox/tracked.toml`; unrelated new directori
 Existing loops remain available after untracking. Git-reported renames carry loop
 history to the new path, and back again when the rename is undone or the other
 branch still has the old name. Otherwise branch changes do not move loops; each
-loop retains its recorded commit SHA. A rename that plain Git commits before any
-Paradox command, hook or `paradox init` setup sees it is not followed: the earlier
-copies stay listed under the old name (`paradox loops OLD`).
+loop retains its recorded commit SHA. A rename that plain Git commits before
+Paradox sees it is followed the next time Paradox looks at the project, if the
+branch grew from the last commit Paradox saw there. After more than 200 new commits
+only the newest 200 are searched.
 
 M3 migrates the M2 index transactionally while preserving IDs and blobs. Temporary
 rewind pins recover after a crash without clearing permanent user pins. A short
@@ -250,7 +219,7 @@ per-worktree writing marker supports recovery and suppresses Paradox's own write
 it is consumed so later external edits are captured normally. These commands
 never install hooks or start a watcher.
 
-## Setup and commits (M4)
+## Setup and commits
 
 ```text
 paradox init
@@ -268,7 +237,7 @@ and merges a Claude PostToolUse hook for Edit/Write/MultiEdit. Install/enable th
 recommended extension in the editor for its save event to run. The AI adapter
 reads JSON from stdin and passes edited file paths directly to capture without
 shell interpolation. Tools without an edit hook use the manually started
-watcher in M4.5; init never starts it. Print-only options install nothing and
+watcher; init never starts it. Print-only options install nothing and
 work outside a Git repository. Other snippet choices are `jetbrains` and `sublime`.
 
 Existing editor settings, JSONC comments/trailing commas and unrelated hooks are
@@ -296,6 +265,23 @@ Unrelated commits and pulls never shorten this window. Size-cap eviction removes
 oldest unpinned loops but never a file's newest loop; if protected history exceeds
 the cap, Paradox warns and keeps it. Other worktrees purge their own loops.
 
+The page, its messages and command log, Paradox's own error messages and its log
+file hide passwords in remote addresses (`https://•••@host/...`). The stored address
+is not changed, and commands passed on to Git, such as `paradox remote -v`, print
+what Git prints.
+
+VS Code runs the save command through a shell. Files whose name contains `$`, a
+backtick or `"` are therefore left out there; the watcher and commits still save them.
+
+A note in a file of a multi-commit `git cherry-pick`, `revert` or rebase stays in the
+working file after Git made the commit. Git then sees a local change and can stop at the
+next commit; remove the note line and continue.
+
+A pull in the page previews with what was fetched last. Files that only the newly
+fetched commits would overwrite are not named in that preview.
+
+Paradox needs Git 2.31 or newer.
+
 ## Verification
 
 All tests that execute Paradox create OS temporary repositories **outside** this
@@ -306,8 +292,8 @@ disposable local bare repositories.
 
 ```text
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --locked
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --locked --features paradox-cli/fault-injection
 cargo test --release --test performance --locked -- --ignored --nocapture
 cargo test --release --test capture_performance --locked -- --ignored --nocapture
 cargo audit
@@ -323,7 +309,9 @@ Capture has separate accepted budgets on 50,000 tracked files: single-file saves
 under 50 ms and warm scans under 500 ms on Linux/macOS; under 100 ms and 1 second
 on Windows. The Windows allowance accounts for NTFS metadata, Defender and fsync
 costs. Atomic blob writes, fsync, SQLite `synchronous=FULL` and repository locking
-stay enabled. These measurements do not isolate the cost of Defender separately.
+stay enabled for single saves. Many files at once are written side by side and
+their index rows reach the disk together before the command or the watcher goes on.
+These measurements do not isolate the cost of Defender separately.
 [Capture baselines](../benchmarks/capture.csv) record every OS and enforce the
 smaller of its limit and its observed median plus 50% and 1 ms scheduling variance.
 Baselines never increase automatically. M4's Run-on-Save configuration uses
@@ -362,7 +350,7 @@ On macOS, FSEvents and local-timezone framework calls load on demand. Ordinary
 Git pass-through therefore avoids initializing those frameworks. The native
 watcher and timezone algorithms remain unchanged. The focused patches for
 `fsevent-sys` 4.1.0, `notify` 8.2.0 and `iana-time-zone` 0.1.65 are retained with
-their upstream licenses and patch notes under `vendor/`. Dependency updates must
+their upstream licenses under `vendor/`. Dependency updates must
 preserve those patches or replace them with an upstream equivalent; CI checks
 framework dependencies, native behavior and timing. The lockfile pins the tested
 versions. These patches do not change Linux or Windows native implementations.
@@ -385,37 +373,44 @@ node scripts/benchmark_host.mjs /absolute/path/to/paradox
 This script also uses a new temporary repository outside the project and removes
 that repository on exit. It enforces the same stored per-OS ceiling.
 
-## Milestone order
+## Rebase with notes
 
-Rebase conflict continuation has one safety restriction: remove any line-1 AI
-message marker from each resolved working file and stage it again before using
-Continue. This check is made by the browser page; `git rebase --continue` in a
-terminal commits what was staged, including a marker. The page refuses a marked resolution without changing files or the
+Rebase conflict continuation has one safety restriction: remove any first-line
+note from each resolved working file and stage it again before using
+Continue. The browser page and `paradox rebase --continue` check this; plain
+`git rebase --continue` commits what was staged, including a marker. They refuse a file with a note without changing files or the
 index, because Git requires working/index equality and may select its commit
 tree before running commit hooks. A rebase `prepare-commit-msg` hook that changes
-the selected staged tree also stops continuation; that user hook may already
+what is staged also stops the browser page; that user hook may already
 have changed the index, so inspect `git diff --cached` before continuing in the
 terminal. Marker-free resolutions retain native hooks and rejection behavior.
 
-M1 workspace and dispatcher; M2 loop store and capture; M3 compare and rewind;
-M4 automatic capture, setup and commit conveniences; M4.5 manual watch sessions;
-M5 file picker;
-M6–M8 browser UI; M9 hardening and release documentation.
+## Watcher
 
-The [M4.5 watcher](milestones/M4.5-watch.md) covers agents/tools with no edit
+The [watcher](milestones/M4.5-watch.md) covers agents/tools with no edit
 hook. Start it explicitly with `paradox watch` or `paradox watch --background`;
 stop it with Ctrl+C or `paradox watch --stop`, and inspect it with `--status`.
 It is never automatic and never installed as a service. Idle sessions stop after
 30 minutes by default; set `watch_idle_minutes = 0` in `<git-common-dir>/paradox/config.toml` to
-disable idle exit. Only eligible tracked-file directories are watched, with
+disable idle exit. Only folders with tracked files are watched, never
+`node_modules`, `target`, `dist`, `build`, `out` or `.next`, and no files that
+`.gitignore` names; `--status` says how many tracked files that leaves out, and
+`paradox loop` still saves them. There is a
 300 ms per-file debounce and bulk-operation protection. Linux users get an exact
 coverage warning if the inotify watch limit is too low; `--status` repeats it. Raise
 `fs.inotify.max_user_watches` with `sysctl` as the warning describes.
 A file that changes all the time is still saved every few seconds, and stopping
 first saves what is waiting. The session ends when its project folder is moved.
+What was changed before the start is saved first.
+One watcher runs per repository; it does not watch the other worktrees, and files
+of a submodule are saved only by running Paradox inside that submodule.
+Stop it before you eject a drive: on Linux and macOS a running watcher holds it.
 A file that another program holds for a moment is tried again for about a minute.
 Windows and macOS can miss changes when many come at once, so the other files in a
 changed folder are checked there as well.
+
+A USB stick formatted as FAT or exFAT has no protection against a power cut: what
+was saved just before can be lost or damaged there, the versions as well.
 
 Background notices go to `<git-common-dir>/paradox/watch-output.log`; capture errors go to
 `<git-common-dir>/paradox/log`. See the [M4.5 verification report](milestones/M4.5.md).

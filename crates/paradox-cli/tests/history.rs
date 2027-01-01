@@ -178,7 +178,7 @@ fn batch_preview_requires_confirmation_and_yes_restores_each_file() {
     assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"new a\n");
     assert_eq!(fs::read(root.path().join("b.ts")).unwrap(), b"new b\n");
     let output = success(root.path(), &["rewind", "--at", "00:00", "--yes"]);
-    assert!(output.contains("safety loop"));
+    assert!(output.contains("To undo"));
     assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"old a\n");
     assert_eq!(fs::read(root.path().join("b.ts")).unwrap(), b"base b\n");
     assert!(
@@ -309,4 +309,52 @@ fn a_list_left_open_in_a_pager_does_not_block_other_commands() {
     assert!(begun.elapsed().as_secs() < 20);
     pager.kill().unwrap();
     pager.wait().unwrap();
+}
+
+#[test]
+fn wrong_names_say_so_and_times_are_local() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    git(path, &["init", "-q", "--initial-branch=main"]);
+    for (key, value) in [("user.name", "Sam"), ("user.email", "sam@example.invalid")] {
+        git(path, &["config", key, value]);
+    }
+    fs::create_dir(path.join("src")).unwrap();
+    fs::write(path.join("a.ts"), "one\n").unwrap();
+    fs::write(path.join("i.log"), "x\n").unwrap();
+    fs::write(path.join(".gitignore"), "*.log\n").unwrap();
+    git(path, &["add", "."]);
+    git(path, &["commit", "-qm", "one"]);
+    fs::write(path.join("a.ts"), "two\n").unwrap();
+    success(path, &["loop"]);
+    for (args, words) in [
+        (vec!["loops", "no.ts"], "there is no file"),
+        (vec!["compare", "no.ts"], "there is no file"),
+        (vec!["loops", "src"], "is a folder"),
+        (vec!["loops", "."], "not a folder"),
+        (vec!["track", "no.ts"], "there is no such file"),
+        (vec!["rewind", "a.ts", "999"], "has no version 999"),
+        (vec!["rewind", ".env", "HEAD"], "nothing was changed"),
+    ] {
+        let output = paradox(path, &args);
+        let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(!output.status.success(), "{args:?}");
+        assert!(text.contains(words), "{args:?}: {text}");
+    }
+    let ignored = paradox(path, &["track", "i.log"]);
+    assert!(String::from_utf8_lossy(&ignored.stderr).contains(".gitignore"));
+    assert!(success(path, &["compare", "a.ts"]).is_empty());
+    #[cfg(unix)]
+    {
+        let list = |zone: &str| {
+            let output = Command::new(env!("CARGO_BIN_EXE_paradox"))
+                .args(["loops", "a.ts"])
+                .current_dir(path)
+                .env("TZ", zone)
+                .output()
+                .unwrap();
+            String::from_utf8(output.stdout).unwrap()
+        };
+        assert_ne!(list("UTC0"), list("XXX-5:30"));
+    }
 }

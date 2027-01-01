@@ -13,7 +13,7 @@ function fixture(): WorkspaceApi {
     stage: vi.fn().mockResolvedValue({ changed: true, commands: [] }),
     unstage: vi.fn().mockResolvedValue({ changed: true, commands: [] }),
     commit: vi.fn().mockResolvedValue({ head: 'b'.repeat(40), commands: [] }),
-    loops: { overview: vi.fn().mockResolvedValue({ protection: { state: 'hooks', missed: 0, last_saved: null, today: 0 }, files: [], commands: [] }), versions: vi.fn(), compare: vi.fn(), rewind: vi.fn(), keep: vi.fn(), protect: vi.fn() },
+    loops: { overview: vi.fn().mockResolvedValue({ protection: { state: 'hooks', missed: 0, uncovered: 0, last_saved: null, today: 0 }, files: [], commands: [] }), versions: vi.fn(), compare: vi.fn(), rewind: vi.fn(), keep: vi.fn(), protect: vi.fn() },
   }
 }
 describe('Workspace index actions', () => {

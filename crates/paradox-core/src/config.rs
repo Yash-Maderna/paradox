@@ -96,6 +96,24 @@ const ASK_BEFORE_COMMIT: [&str; 39] = [
 const SAFE_TO_SHARE: [&str; 5] = [".pub", ".example", ".sample", ".template", ".dist"];
 
 impl Config {
+    /// What never enters the store. The built-in list always counts, and
+    /// `Server.PEM` is as secret as `server.pem`.
+    pub(crate) fn denylist(&self) -> Result<globset::GlobSet> {
+        let mut builder = globset::GlobSetBuilder::new();
+        for pattern in Self::default()
+            .secrets_denylist
+            .iter()
+            .chain(&self.secrets_denylist)
+        {
+            builder.add(
+                globset::GlobBuilder::new(pattern)
+                    .case_insensitive(true)
+                    .build()?,
+            );
+        }
+        Ok(builder.build()?)
+    }
+
     /// The paths whose names look like they hold passwords or keys.
     pub fn secret_looking(&self, paths: Vec<String>) -> Result<Vec<String>> {
         let defaults = Self::default().secrets_denylist;

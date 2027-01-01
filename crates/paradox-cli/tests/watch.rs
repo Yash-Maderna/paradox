@@ -821,6 +821,8 @@ fn linux_limit_warns_exact_missing_coverage_and_keeps_covered_files_live() {
         warning.contains(&root.join("z").display().to_string()),
         "{warning}"
     );
+    // The one look at the start sees every file, watched or not.
+    std::thread::sleep(Duration::from_secs(3));
     fs::write(root.join("a/x.ts"), "//> covered despite limit\nchanged\n").unwrap();
     fs::write(root.join("z/x.ts"), "//> not covered\nchanged\n").unwrap();
     wait_for(|| count(root) == 1);
@@ -1064,5 +1066,137 @@ fn a_lost_event_is_found_when_a_neighbour_changes() {
     fs::write(root.join("src/0.ts"), "seen\n").unwrap();
     wait_for(|| count(root) == 2);
     assert_eq!(store(root).loops("src/1.ts").unwrap().len(), 1);
+    watch.stop();
+}
+
+#[test]
+fn a_damaged_status_file_is_written_anew() {
+    let temp = fixture(1);
+    let root = temp.path();
+    let mut watch = Session::start(root);
+    fs::write(root.join(".git/paradox/watch.json"), "{ broken").unwrap();
+    wait_for(|| {
+        command(root, env!("CARGO_BIN_EXE_paradox"))
+            .args(["watch", "--status"])
+            .output()
+            .is_ok_and(|output| output.stdout.starts_with(b"running pid="))
+    });
+    watch.stop();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_page_hears_about_a_folder_that_cannot_be_watched() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = fixture(1);
+    let root = temp.path();
+    fs::create_dir(root.join("closed")).unwrap();
+    fs::write(root.join("closed/a.ts"), "text\n").unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "closed"]);
+    fs::set_permissions(root.join("closed"), fs::Permissions::from_mode(0o300)).unwrap();
+    let mut watch = Session::start(root);
+    let repo =
+        paradox_core::repo::Repo::discover(&["-C".into(), root.as_os_str().to_owned()]).unwrap();
+    let overview = paradox_core::ui_loops::overview(repo).unwrap();
+    watch.stop();
+    fs::set_permissions(root.join("closed"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(overview["protection"]["uncovered"], 1, "{overview}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_background_session_survives_the_folder_it_was_started_in() {
+    let temp = fixture(1);
+    let root = temp.path();
+    fs::create_dir(root.join("sub")).unwrap();
+    px(&root.join("sub"), &["watch", "--background"]);
+    fs::remove_dir(root.join("sub")).unwrap();
+    fs::write(root.join("later.ts"), "text\n").unwrap();
+    git(root, &["add", "later.ts"]);
+    std::thread::sleep(Duration::from_millis(1500));
+    fs::write(root.join("later.ts"), "changed\n").unwrap();
+    let repo =
+        || paradox_core::repo::Repo::discover(&["-C".into(), root.as_os_str().to_owned()]).unwrap();
+    let started = std::time::Instant::now();
+    let mut saved = false;
+    while !saved && started.elapsed().as_secs() < 60 {
+        std::thread::sleep(Duration::from_millis(300));
+        saved = paradox_core::store::LoopStore::open(repo())
+            .is_ok_and(|store| store.loops("later.ts").is_ok_and(|rows| !rows.is_empty()));
+    }
+    px(root, &["watch", "--stop"]);
+    assert!(saved, "nothing was saved any more");
+}
+
+#[test]
+fn changes_from_before_the_start_are_saved_and_skipped_files_are_counted() {
+    let temp = fixture(2);
+    let root = temp.path();
+    fs::create_dir(root.join("build")).unwrap();
+    fs::write(root.join("build/kept.ts"), "base\n").unwrap();
+    git(root, &["add", "-f", "build/kept.ts"]);
+    git(root, &["commit", "-qm", "a tracked file in build"]);
+    fs::write(root.join("src/0.ts"), "//> before the start\nprecious\n").unwrap();
+    let mut watch = Session::start(root);
+    wait_for(|| count(root) == 1);
+    assert_eq!(
+        store(root).loops("src/0.ts").unwrap()[0].message,
+        "before the start"
+    );
+    let said = px(root, &["watch", "--status"]);
+    assert!(said.contains("Not watched: 1 tracked files"), "{said}");
+    watch.stop();
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn names_that_changed_only_in_case_stay_watched() {
+    let temp = fixture(1);
+    let root = temp.path();
+    fs::create_dir(root.join("Deep")).unwrap();
+    for name in ["Foo.ts", "Bar.ts", "Deep/in.ts", "Deep/on.ts"] {
+        fs::write(root.join(name), "base\n").unwrap();
+    }
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "names"]);
+    px(root, &["loop"]);
+    let saved = |name: &str, note: &str| {
+        store(root)
+            .loops(name)
+            .unwrap()
+            .iter()
+            .any(|copy| copy.message == note)
+    };
+    fs::rename(root.join("Foo.ts"), root.join("foo.ts")).unwrap();
+    let mut watch = Session::start(root);
+    std::thread::sleep(Duration::from_secs(3));
+    fs::write(root.join("foo.ts"), "//> renamed before\n1\n").unwrap();
+    wait_for(|| saved("Foo.ts", "renamed before"));
+    fs::rename(root.join("Bar.ts"), root.join("bar.ts")).unwrap();
+    fs::rename(root.join("Deep"), root.join("deep")).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    fs::write(root.join("bar.ts"), "//> renamed while watched\n2\n").unwrap();
+    wait_for(|| saved("Bar.ts", "renamed while watched"));
+    fs::write(root.join("deep/in.ts"), "//> in a renamed folder\n3\n").unwrap();
+    wait_for(|| saved("Deep/in.ts", "in a renamed folder"));
+    watch.stop();
+}
+
+#[test]
+fn files_that_git_itself_changed_before_the_start_are_no_changes() {
+    let temp = fixture(3);
+    let root = temp.path();
+    git(root, &["switch", "-qc", "other"]);
+    fs::write(root.join("src/1.ts"), "other branch\n").unwrap();
+    git(root, &["commit", "-qam", "other"]);
+    px(root, &["loop"]);
+    let before = count(root);
+    git(root, &["switch", "-q", "main"]);
+    let mut watch = Session::start(root);
+    fs::write(root.join("src/2.ts"), "//> mine\n1\n").unwrap();
+    wait_for(|| !store(root).loops("src/2.ts").unwrap().is_empty());
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(count(root), before + 1);
     watch.stop();
 }

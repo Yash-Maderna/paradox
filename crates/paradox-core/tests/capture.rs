@@ -407,3 +407,41 @@ fn worktrees_share_blobs_but_not_file_state() {
         1
     );
 }
+
+#[test]
+fn many_named_files_at_once_each_get_their_own_copy() {
+    let temp = fixture();
+    let root = temp.path();
+    for i in 0..120 {
+        fs::write(root.join(format!("{i}.ts")), format!("old {i}\n")).unwrap();
+    }
+    fs::write(root.join("picture.bin"), "text\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "many"]);
+    let mut store = open(root);
+    store.capture(&[]).unwrap();
+    let mut inputs = vec![PathBuf::from("picture.bin")];
+    fs::write(root.join("picture.bin"), b"\0\x01\x02").unwrap();
+    for i in 0..120 {
+        // Some with the same contents, written by several helpers at once.
+        fs::write(root.join(format!("{i}.ts")), format!("new {}\n", i / 2 * 2)).unwrap();
+        inputs.push(format!("{i}.ts").into());
+    }
+    let report = store.capture(&inputs).unwrap();
+    assert_eq!((report.saved, report.skipped), (120, 1));
+    assert!(report.missed.is_empty());
+    for i in 0..120 {
+        let rows = store.loops(&format!("{i}.ts")).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            store.blobs.get(&rows[0].blob_hash).unwrap(),
+            format!("new {}\n", i / 2 * 2).as_bytes()
+        );
+    }
+    // A single save still waits for the disk by itself.
+    let level: i64 = store
+        .index
+        .query_row("PRAGMA synchronous", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(level, 2);
+}

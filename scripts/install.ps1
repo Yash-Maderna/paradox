@@ -3,6 +3,7 @@
 #   PARADOX_DOWNLOAD     where to get it (default: the latest release)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+try {
 $from = if ($env:PARADOX_DOWNLOAD) { $env:PARADOX_DOWNLOAD } else { 'https://github.com/Yash-Maderna/paradox/releases/latest/download' }
 $into = if ($env:PARADOX_INSTALL_DIR) { $env:PARADOX_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\Paradox' }
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'Git is needed first: https://git-scm.com/downloads' }
@@ -11,8 +12,10 @@ $file = 'paradox-windows-x64.zip'
 $work = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid())
 New-Item -ItemType Directory $work | Out-Null
 try {
-  Invoke-WebRequest -UseBasicParsing "$from/$file" -OutFile "$work\$file"
-  Invoke-WebRequest -UseBasicParsing "$from/SHA256SUMS" -OutFile "$work\SHA256SUMS"
+  foreach ($name in $file, 'SHA256SUMS') {
+    try { Invoke-WebRequest -UseBasicParsing "$from/$name" -OutFile "$work\$name" }
+    catch { throw "Could not download $from/$name; nothing was installed." }
+  }
   $line = Get-Content "$work\SHA256SUMS" | Where-Object { ($_ -split '\s+')[1] -eq $file }
   $got = (Get-FileHash "$work\$file" -Algorithm SHA256).Hash
   if (-not $line -or ($line -split '\s+')[0] -ne $got) { throw 'The download is damaged or was changed; nothing was installed.' }
@@ -31,3 +34,8 @@ if (($path -split ';') -notcontains $into) {
 if (($env:Path -split ';') -notcontains $into) { $env:Path += ";$into" }
 Write-Host "Paradox is installed: $into\paradox.exe"
 Write-Host 'Open a new terminal. Then, in your project: paradox init'
+} catch {
+  Write-Host "paradox install: $($_.Exception.Message)" -ForegroundColor Red
+  # Pasted into a window, `exit` would close it.
+  if ($MyInvocation.MyCommand.Path) { exit 1 }
+}

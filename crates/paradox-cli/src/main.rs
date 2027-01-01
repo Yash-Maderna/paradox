@@ -13,9 +13,12 @@ mod workflow;
 #[derive(Parser)]
 #[command(name = "paradox loop", about = "Save loops of tracked files and exit")]
 struct LoopArgs {
+    /// Files or folders; the whole project when left out
     files: Vec<std::path::PathBuf>,
+    /// Delete old versions that are no longer needed
     #[arg(long)]
     gc: bool,
+    /// Show how much is stored
     #[arg(long)]
     stats: bool,
     #[arg(long, hide = true, conflicts_with_all = ["files", "gc", "stats"])]
@@ -41,6 +44,8 @@ fn capture(args: &[OsString], index: usize) {
         }
     };
     if let Some(event) = &options.hook {
+        // Interrupted while it holds Git's lock, it must still remove it.
+        paradox_core::git::outlive_ctrl_c();
         if let Err(error) = workflow::hook(event, &args[..index]) {
             paradox_core::store::log_at(&repo.store, &format!("{event}: {error:#}"));
             if event == "pre-commit" {
@@ -92,10 +97,8 @@ fn capture(args: &[OsString], index: usize) {
         }
         if !options.files.is_empty() || (!options.gc && !options.stats) {
             let report = store.capture(&options.files)?;
-            if !options.files.is_empty() {
-                for note in store.not_kept(&options.files, &report)? {
-                    eprintln!("paradox loop: {note}");
-                }
+            for note in store.not_kept(&options.files, &report)? {
+                eprintln!("paradox loop: {note}");
             }
         }
         if options.gc {
@@ -133,8 +136,29 @@ fn capture(args: &[OsString], index: usize) {
 #[command(
     name = "paradox",
     disable_version_flag = true,
-    about = concat!("Git with local per-file loops, version ", env!("CARGO_PKG_VERSION")),
-    after_help = "Everything else is Git: original arguments, terminal I/O and exit status pass through.\n\nAvailable additions:\n  loop [file...]     Save tracked files; --gc cleans storage; --stats reports usage\n  loops <file>       List per-file loops and the HEAD baseline\n  timeline           Choose a recent or uncommitted file and view its loops\n  compare <file> [a] [b]   Compare IDs, relative times, messages, HEAD or working\n  rewind <file> <version>  Restore one file; undo restores its safety loop\n  rewind --at HH:MM [--yes]  Preview and confirm a batch\n  pin <id>, unpin <id>     Protect a loop from eviction\n  track <path...>, untrack <path...>  Explicit paths beyond Git's tracked set\n\n  init              Configure editor/AI capture and Git hooks; --uninstall removes owned entries\n  init --print-agent-rule [--guide-path path]  Print rules without installing\n  init --print-editor-config neovim|jetbrains|sublime  Print a snippet\n  commit [file...]   Auto-stage, strip staged messages and commit; also: <file> commit\n\nwatch [--background|--status|--stop]  Manual session-only native save capture\n\nui [--no-open]     Open the local browser workspace; closes with the last tab.\nUse `paradox git <args>` to force pure Git, including commit and init.\nUse `paradox git --help` for Git help. Do not alias git yet."
+    about = concat!("Undo for the time between commits, next to Git. Version ", env!("CARGO_PKG_VERSION")),
+    after_help = "A loop is one saved version of a file. They stay on this computer, inside .git.\n\n\
+  init                        Set up saving for VS Code, Cursor and Claude Code, and Git hooks\n  \
+  init --uninstall            Take that out again; saved versions stay\n  \
+  watch --background          Save changes while you work, from any program\n  \
+  watch --status, --stop      Is it running? Stop it\n  \
+  loop [file...]              Save now; --stats shows how much is stored, --gc tidies up\n\n  \
+  loops <file>                List the saved versions of a file\n  \
+  timeline                    Choose a recently changed file and list its versions\n  \
+  compare <file> [a] [b]      Show the differences between two versions\n  \
+  rewind <file> <version>     Put one file back; the version `undo` takes that back\n  \
+  rewind --at HH:MM [--yes]   Put all tracked files back to a time; asks first\n  \
+  pin <id>, unpin <id>        Keep a version forever, or no longer\n  \
+  track <path...>, untrack    Also save files that Git does not track\n\n  \
+  commit [file...]            Commit all changes, new files too, without private notes\n  \
+  ui [--no-open]              Open the page in your browser\n\n\
+A version is a number from `loops`, a time ago (10m, 2h), a message, HEAD or working.\n\
+A private note is a first line such as `//> fix login`. It names the version, and `paradox commit` leaves it out.\n\n\
+For other editors and AI tools:\n  \
+  init --print-editor-config neovim|jetbrains|sublime\n  \
+  init --print-agent-rule [--guide-path path]\n\n\
+Everything else goes to Git unchanged, also --version and `init --help`.\n\
+`paradox git <args>` always means plain Git. Do not alias git to paradox."
 )]
 struct Help {}
 
@@ -164,7 +188,14 @@ fn main() {
             return;
         }
         Route::Git => {
+            if let Some(refusal) = workflow::note_in_rebase(&args) {
+                eprintln!("paradox: {refusal}");
+                std::process::exit(1);
+            }
             safety::before_git(&args);
+            if args.is_empty() && io::IsTerminal::is_terminal(&io::stderr()) {
+                eprintln!("Paradox's own commands: paradox --help. What follows is Git's help.\n");
+            }
             paradox_core::git::passthrough(&args)
         }
         Route::ForceGit { index } => paradox_core::git::passthrough(&force_git_args(&args, index)),
@@ -215,7 +246,8 @@ fn workflow_result(result: anyhow::Result<i32>) -> i32 {
     match result {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("paradox: {error:#}");
+            let error = format!("{error:#}");
+            eprintln!("paradox: {}", paradox_core::address::hide_passwords(&error));
             1
         }
     }

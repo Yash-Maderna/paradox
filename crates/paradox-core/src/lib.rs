@@ -1,4 +1,5 @@
 //! Shared operations that delegate to the installed Git executable.
+pub mod address;
 pub mod blob;
 pub mod commit;
 pub mod config;
