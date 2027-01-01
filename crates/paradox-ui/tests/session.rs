@@ -325,3 +325,32 @@ async fn closing_last_tab_cancels_and_reaps_a_git_hook_operation() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn two_projects_can_be_open_in_one_browser() {
+    let first = Session::new().await;
+    let second = Session::new().await;
+    // A browser sends the cookies of every port of this computer.
+    let both = format!("{}; {}", first.cookie, second.cookie);
+    assert_ne!(
+        first.cookie.split('=').next(),
+        second.cookie.split('=').next()
+    );
+    for session in [&first, &second] {
+        let request = session.client.get(session.url("/api/status"));
+        let response = request.header("cookie", &both).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn the_address_given_to_the_browser_program_works_only_once() {
+    let session = Session::new().await;
+    assert_ne!(session.ready.url, session.ready.open_url);
+    for wanted in [StatusCode::SEE_OTHER, StatusCode::UNAUTHORIZED] {
+        let response = session.client.get(&session.ready.open_url).send().await;
+        assert_eq!(response.unwrap().status(), wanted);
+    }
+    let response = session.client.get(&session.ready.url).send().await;
+    assert_eq!(response.unwrap().status(), StatusCode::SEE_OTHER);
+}
