@@ -156,7 +156,7 @@ fn capture(args: &[OsString], index: usize) {
   timeline                    Choose a recently changed file and list its versions\n  \
   compare <file> [a] [b]      Show the differences between two versions\n  \
   rewind <file> <version>     Put one file back; the version `undo` takes that back\n  \
-  rewind --at HH:MM [--yes]   Put all tracked files back to a time; asks first\n  \
+  rewind --at HH:MM [--yes]   Put all tracked files back to a time, newer ones are deleted; asks first\n  \
   pin <id>, unpin <id>        Keep a version forever, or no longer\n  \
   track <path...>, untrack    Also save files that Git does not track\n\n  \
   commit [file...]            Commit all changes, new files too, without private notes\n  \
@@ -166,7 +166,7 @@ A private note is a first line such as `//> fix login`. It names the version, an
 For other editors and AI tools:\n  \
   init --print-editor-config neovim|jetbrains|sublime\n  \
   init --print-agent-rule [--guide-path path]\n\n\
-Everything else goes to Git unchanged, also --version and `init --help`.\n\
+Everything else goes to Git unchanged, also --version. The help of `init` and `commit` is Git's own.\n\
 `paradox git <args>` always means plain Git. Do not alias git to paradox."
 )]
 struct Help {}

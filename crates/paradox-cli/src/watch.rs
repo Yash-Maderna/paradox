@@ -170,7 +170,10 @@ pub fn run(args: &[OsString], index: usize) -> Result<i32> {
                 uncovered(&state),
                 gaps(&repo, true)
             ),
-            None => println!("not running"),
+            None => {
+                println!("not running");
+                eprintln!("To start it: paradox watch --background");
+            }
         }
         return Ok(0);
     }
