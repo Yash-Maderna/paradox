@@ -667,6 +667,7 @@ impl LoopStore {
                 }
             }
             self.write_ahead(&changed);
+            if profile { eprintln!("capture profile: ahead {:?}", started.elapsed()); }
         }
         for (path, meta) in tracked.into_iter().zip(metadata) {
             if matches!(meta, Ok(None)) && left_out.contains(&path) {
