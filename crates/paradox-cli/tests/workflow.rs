@@ -276,7 +276,11 @@ fn a_moved_program_does_not_block_git_commit_but_still_keeps_message_lines_out()
     let temp = fixture();
     let root = temp.path();
     let programs = tempfile::tempdir().unwrap();
-    let name = if cfg!(windows) { "paradox.exe" } else { "paradox" };
+    let name = if cfg!(windows) {
+        "paradox.exe"
+    } else {
+        "paradox"
+    };
     let first = programs.path().join("first place").join(name);
     fs::create_dir(first.parent().unwrap()).unwrap();
     fs::copy(env!("CARGO_BIN_EXE_paradox"), &first).unwrap();
