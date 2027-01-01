@@ -18,11 +18,11 @@ jobs:
         run: |
           cargo test -q --locked -p paradox-cli --features fault-injection --test watch --no-run
           failed=0
-          for round in 1 2 3; do
+          for round in 1 2 3 4 5; do
             for n in 1 2; do
               cargo test --locked -p paradox-cli --features fault-injection --test watch -- --show-output > watch-$round-$n.txt 2>&1 & pids="$pids $!"
             done
             for pid in $pids; do wait $pid || failed=1; done; pids=
           done
-          for f in watch-*.txt; do echo "##### $f"; grep -E "500 files took|test result" $f; grep -A45 "panicked" $f; done
+          for f in watch-*.txt; do echo "##### $f"; grep -E "500 files took|test result" $f; grep -A45 "panicked" $f || true; done
           exit $failed
