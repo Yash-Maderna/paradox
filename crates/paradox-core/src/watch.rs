@@ -641,7 +641,8 @@ impl Coverage {
         if folder {
             key.push('/');
         }
-        let at = order.partition_point(|index| loose.key(self.files.path_at(*index as usize)) < key);
+        let at =
+            order.partition_point(|index| loose.key(self.files.path_at(*index as usize)) < key);
         let found = self.files.path_at(*order.get(at)? as usize);
         if !folder {
             return (loose.key(found) == key && same_place(&self.root, name, found))
