@@ -44,7 +44,7 @@ fn capture(args: &[OsString], index: usize) {
         if let Err(error) = workflow::hook(event, &args[..index]) {
             paradox_core::store::log_at(&repo.store, &format!("{event}: {error:#}"));
             if event == "pre-commit" {
-                eprintln!("paradox: staged marker stripping failed: {error:#}");
+                eprintln!("paradox: commit stopped: {error:#}");
                 std::process::exit(1);
             }
         }

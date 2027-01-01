@@ -252,6 +252,9 @@ impl LoopStore {
             checked_dirs: HashSet::new(),
             _lock: lock,
         };
+        if let Err(error) = crate::moved::adopt(&store) {
+            store.log(&format!("moved project: {error:#}"));
+        }
         if let Err(error) = store.recover_writing_marker() {
             store.log(&format!("writing marker recovery: {error:#}"));
         }
