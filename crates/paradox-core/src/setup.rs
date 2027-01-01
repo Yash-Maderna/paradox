@@ -235,6 +235,10 @@ struct Edit {
     parents: Vec<String>,
     key: String,
     value: Value,
+    /// How much of the way was there before us: the file, each parent and the
+    /// list itself. Uninstalling takes away only what it made, and only if empty.
+    #[serde(default)]
+    existed: Option<usize>,
 }
 #[derive(Serialize, Deserialize)]
 struct Hook {
@@ -325,6 +329,7 @@ fn edit_config(repo: &Repo, edit: &Edit, uninstall: bool) -> Result<bool> {
     let mut object = document
         .object_value_or_create()
         .context("settings root must be an object")?;
+    let mut chain = vec![object.clone()];
     for parent in &edit.parents {
         if uninstall {
             let Some(child) = object.object_value(parent) else {
@@ -336,6 +341,7 @@ fn edit_config(repo: &Repo, edit: &Edit, uninstall: bool) -> Result<bool> {
                 .object_value_or_create(parent)
                 .context("existing settings property must be an object")?;
         }
+        chain.push(object.clone());
     }
     let array = if uninstall {
         let Some(array) = object.array_value(&edit.key) else {
@@ -356,6 +362,30 @@ fn edit_config(repo: &Repo, edit: &Edit, uninstall: bool) -> Result<bool> {
             return Ok(false);
         };
         existing.remove();
+        if let Some(existed) = edit.existed
+            && existed < edit.parents.len() + 2
+            && array.elements().is_empty()
+        {
+            let mut name = edit.key.as_str();
+            for level in (0..chain.len()).rev() {
+                if let Some(property) = chain[level].get(name) {
+                    property.remove();
+                }
+                // `level` is also the place of this object on the way.
+                if level == 0 || existed > level || !chain[level].properties().is_empty() {
+                    break;
+                }
+                name = edit.parents[level - 1].as_str();
+            }
+            if existed == 0 && chain[0].properties().is_empty() {
+                ensure!(
+                    fs::read_to_string(&path)? == before,
+                    "settings changed concurrently; retry init"
+                );
+                fs::remove_file(&path)?;
+                return Ok(true);
+            }
+        }
     } else {
         if existing.is_some() {
             return Ok(false);
@@ -395,19 +425,22 @@ fn additions() -> [Edit; 3] {
             file: ".vscode/settings.json".into(),
             parents: vec!["emeraldwalk.runonsave".into()],
             key: "commands".into(),
-            value: json!({"match":".*", "cmd":"paradox loop \"${file}\"", "isAsync":true}),
+            value: json!({"match":"^[^$`\"]*$", "cmd":"paradox loop \"${file}\"", "isAsync":true}),
+            existed: None,
         },
         Edit {
             file: ".vscode/extensions.json".into(),
             parents: vec![],
             key: "recommendations".into(),
             value: json!("emeraldwalk.runonsave"),
+            existed: None,
         },
         Edit {
             file: ".claude/settings.json".into(),
             parents: vec!["hooks".into()],
             key: "PostToolUse".into(),
             value: json!({"matcher":"Edit|Write|MultiEdit", "hooks":[{"type":"command", "command":"paradox loop --hook claude"}]}),
+            existed: None,
         },
     ]
 }
@@ -595,6 +628,7 @@ pub fn install(repo: Repo, exe: &Path) -> Result<()> {
         }
         // Determine whether the entry predates Paradox; never claim ownership of it.
         let path = config_path(repo, &edit.file)?;
+        let mut existed = usize::from(path.exists());
         let before = if path.exists() {
             fs::read_to_string(&path)?
         } else {
@@ -602,6 +636,15 @@ pub fn install(repo: Repo, exe: &Path) -> Result<()> {
         };
         let root = CstRootNode::parse(&before, &Default::default())?;
         let value = root.to_serde_value().context("invalid settings JSON")?;
+        let mut parent = &value;
+        for key in edit.parents.iter().chain([&edit.key]) {
+            if existed > 0 && parent.get(key).is_some() {
+                existed += 1;
+            } else {
+                break;
+            }
+            parent = &parent[key];
+        }
         let mut parent = &value;
         for key in &edit.parents {
             parent = &parent[key];
@@ -612,9 +655,17 @@ pub fn install(repo: Repo, exe: &Path) -> Result<()> {
         {
             continue;
         }
+        let mut edit = edit;
+        edit.existed = Some(existed);
         manifest.edits.push(edit);
         save_manifest(&store, &manifest)?;
         edit_config(repo, manifest.edits.last().context("missing edit")?, false)?;
+    }
+    // Kept even without entries of our own, as when the settings came with the
+    // project: it tells the page that Paradox is set up here.
+    let path = manifest_path(repo);
+    if !path.exists() {
+        atomic_write(&path, &serde_json::to_vec_pretty(&manifest)?)?;
     }
     Ok(())
 }
@@ -704,7 +755,7 @@ pub fn uninstall(repo: Repo) -> Result<bool> {
 
 pub fn agent_rule(guide: Option<&Path>) -> String {
     let mut rule = String::from(
-        "Paradox agent rules:\nBefore each edit, write a fresh one-line message using the file's comment style followed by > on line 1 (line 2 after a shebang or <?php). Use /*> message */ for CSS and <!--> message --> for HTML/Markdown/templates; include the closing delimiter. JSON has no comment marker and is auto-labelled.\nUse paradox instead of git; commit with paradox commit. Never undo with raw git reset --hard, checkout -- or clean: inspect paradox loops, compare, then rewind.\nAfter creating a file, run paradox track <file>. If your tool has no post-edit hook, ensure paradox watch is running: explicitly start paradox watch --background, or tell the user if it cannot start. Nothing starts it automatically.\n",
+        "Paradox agent rules:\nBefore each edit, write a fresh one-line message on line 1 (line 2 after a shebang or <?php), in exactly one of these forms: //> message for JavaScript, TypeScript, Java, C, C++, C#, Go, Rust, Swift, Kotlin and PHP; #> message for Python, Ruby, shell, PowerShell, YAML and TOML; --> message for SQL and Lua; ;> message for Lisp, Clojure and INI; %> message for TeX and Erlang; /*> message */ for CSS; <!--> message --> for HTML, XML and Markdown, including the closing part. In every other kind of file, JSON too, write no message: it would be committed as text. Those files are labelled automatically.\nUse paradox instead of git; commit with paradox commit. Never undo with raw git reset --hard, checkout -- or clean: inspect paradox loops, compare, then rewind.\nAfter creating a file, run paradox track <file>. If your tool has no post-edit hook, ensure paradox watch is running: explicitly start paradox watch --background, or tell the user if it cannot start. Nothing starts it automatically.\n",
     );
     if let Some(path) = guide {
         rule.push_str(&format!("Read the Paradox guide at {}\n", path.display()));

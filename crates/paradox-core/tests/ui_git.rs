@@ -365,3 +365,16 @@ fn changing_the_only_line_of_a_file_without_a_last_break_works_both_ways() {
         assert_eq!(f.git(&["show", ":a.ts"]), old);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn staging_a_line_does_not_stage_that_the_file_may_be_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.initial("old\n");
+    f.write("a.ts", "new\n");
+    fs::set_permissions(f.0.path().join("a.ts"), fs::Permissions::from_mode(0o755)).unwrap();
+    f.lines(&f.diff("working"), &["old", "new"], false);
+    assert_eq!(f.git(&["show", ":a.ts"]), "new\n");
+    assert!(f.git(&["ls-files", "--stage"]).starts_with("100644"));
+}

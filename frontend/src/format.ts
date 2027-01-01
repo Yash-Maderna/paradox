@@ -26,3 +26,10 @@ export function ago(ms: number): string {
   const days = Math.floor(hours / 24)
   return `${days} ${days === 1 ? 'day' : 'days'} ago`
 }
+
+// A browser gives typed text back with plain line ends, whatever the file had.
+export function sameLineEnds(text: string, original: string) {
+  const windows = original.split('\r\n').length - 1
+  const all = original.split('\n').length - 1
+  return windows * 2 > all ? text.replace(/\r?\n/g, '\r\n') : text
+}

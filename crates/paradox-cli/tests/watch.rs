@@ -1066,3 +1066,63 @@ fn a_lost_event_is_found_when_a_neighbour_changes() {
     assert_eq!(store(root).loops("src/1.ts").unwrap().len(), 1);
     watch.stop();
 }
+
+#[test]
+fn a_damaged_status_file_is_written_anew() {
+    let temp = fixture(1);
+    let root = temp.path();
+    let mut watch = Session::start(root);
+    fs::write(root.join(".git/paradox/watch.json"), "{ broken").unwrap();
+    wait_for(|| {
+        command(root, env!("CARGO_BIN_EXE_paradox"))
+            .args(["watch", "--status"])
+            .output()
+            .is_ok_and(|output| output.stdout.starts_with(b"running pid="))
+    });
+    watch.stop();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_page_hears_about_a_folder_that_cannot_be_watched() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = fixture(1);
+    let root = temp.path();
+    fs::create_dir(root.join("closed")).unwrap();
+    fs::write(root.join("closed/a.ts"), "text\n").unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "closed"]);
+    fs::set_permissions(root.join("closed"), fs::Permissions::from_mode(0o300)).unwrap();
+    let mut watch = Session::start(root);
+    let repo =
+        paradox_core::repo::Repo::discover(&["-C".into(), root.as_os_str().to_owned()]).unwrap();
+    let overview = paradox_core::ui_loops::overview(repo).unwrap();
+    watch.stop();
+    fs::set_permissions(root.join("closed"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(overview["protection"]["uncovered"], 1, "{overview}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_background_session_survives_the_folder_it_was_started_in() {
+    let temp = fixture(1);
+    let root = temp.path();
+    fs::create_dir(root.join("sub")).unwrap();
+    px(&root.join("sub"), &["watch", "--background"]);
+    fs::remove_dir(root.join("sub")).unwrap();
+    fs::write(root.join("later.ts"), "text\n").unwrap();
+    git(root, &["add", "later.ts"]);
+    std::thread::sleep(Duration::from_millis(1500));
+    fs::write(root.join("later.ts"), "changed\n").unwrap();
+    let repo =
+        || paradox_core::repo::Repo::discover(&["-C".into(), root.as_os_str().to_owned()]).unwrap();
+    let started = std::time::Instant::now();
+    let mut saved = false;
+    while !saved && started.elapsed().as_secs() < 60 {
+        std::thread::sleep(Duration::from_millis(300));
+        saved = paradox_core::store::LoopStore::open(repo())
+            .is_ok_and(|store| store.loops("later.ts").is_ok_and(|rows| !rows.is_empty()));
+    }
+    px(root, &["watch", "--stop"]);
+    assert!(saved, "nothing was saved any more");
+}

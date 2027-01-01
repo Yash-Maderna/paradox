@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use globset::GlobSet;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -252,16 +252,7 @@ impl LoopStore {
         })? {
             index.execute_batch("BEGIN IMMEDIATE; UPDATE loops SET pinned=0 WHERE id IN (SELECT id FROM operation_pins); DELETE FROM operation_pins; COMMIT;")?;
         }
-        let mut builder = GlobSetBuilder::new();
-        // Baseline secret protection cannot be disabled by replacing the config list.
-        for pattern in Config::default()
-            .secrets_denylist
-            .iter()
-            .chain(&config.secrets_denylist)
-        {
-            builder.add(GlobBuilder::new(pattern).case_insensitive(true).build()?);
-        }
-        let denylist = builder.build()?;
+        let denylist = config.denylist()?;
         let blobs = LocalStore::new(repo.store.join("blobs"), config.size_limit_bytes)?;
         let store = Self {
             repo,
@@ -292,7 +283,7 @@ impl LoopStore {
     }
 
     pub fn loops(&self, path: &str) -> Result<Vec<Loop>> {
-        let mut statement = self.index.prepare("SELECT id,path,blob_hash,ts,message,auto_label,head_sha,pinned,size,kind,deleted,mode FROM loops WHERE worktree=?1 AND (path=?2 OR id IN (SELECT id FROM loop_names WHERE path=?2)) ORDER BY ts DESC,id DESC")?;
+        let mut statement = self.index.prepare("SELECT id,path,blob_hash,ts,message,auto_label,head_sha,pinned,size,kind,deleted,mode FROM loops WHERE worktree=?1 AND (path=?2 OR id IN (SELECT id FROM loop_names WHERE path=?2)) ORDER BY id DESC")?;
         Ok(statement
             .query_map(params![self.repo.worktree, path], |r| {
                 Ok(Loop {
@@ -736,7 +727,7 @@ impl LoopStore {
         Ok(self
             .index
             .query_row(
-                "SELECT blob_hash,deleted,EXISTS(SELECT 1 FROM meta WHERE key='restored/'||loops.id) FROM loops WHERE worktree=?1 AND path=?2 ORDER BY ts DESC,id DESC LIMIT 1",
+                "SELECT blob_hash,deleted,EXISTS(SELECT 1 FROM meta WHERE key='restored/'||loops.id) FROM loops WHERE worktree=?1 AND path=?2 ORDER BY +id DESC LIMIT 1",
                 params![self.repo.worktree, path],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -1042,7 +1033,7 @@ impl LoopStore {
         let mut oldest = self
             .index
             .prepare(
-                "SELECT id,blob_hash FROM loops WHERE pinned=0 AND id NOT IN (SELECT MAX(id) FROM loops GROUP BY worktree,path) ORDER BY ts,id",
+                "SELECT id,blob_hash FROM loops WHERE pinned=0 AND id NOT IN (SELECT MAX(id) FROM loops GROUP BY worktree,path) ORDER BY id",
             )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<(i64, String)>>>()?
@@ -1187,6 +1178,7 @@ pub fn log_at(root: &Path, message: &str) {
         let _ = fs::write(&path, b"");
     }
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let message = crate::address::hide_passwords(message);
         let message: String = message.chars().take(1024).collect();
         let _ = writeln!(file, "{} {message}", now().unwrap_or_default());
     }

@@ -1,4 +1,5 @@
 use anyhow::{Result, ensure};
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -67,6 +68,48 @@ impl LoopStore {
             .filter(|(now, other)| !present.contains(now) && present.contains(other))
             .collect();
         self.move_copies(&back, true)
+    }
+
+    /// A rename can be committed by plain Git before Paradox looks. Compare the
+    /// last commit seen here with the current one.
+    fn follow_committed_renames(&self) -> Result<()> {
+        if self.repo.head.is_empty() {
+            return Ok(());
+        }
+        let key = format!("seen_head/{}", self.repo.worktree);
+        let seen: Option<String> = self
+            .index
+            .query_row("SELECT value FROM meta WHERE key=?1", [&key], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if seen.as_deref() == Some(self.repo.head.as_str()) {
+            return Ok(());
+        }
+        if let Some(seen) = &seen {
+            match self.repo.committed_renames(seen) {
+                Ok(renames) => {
+                    let names: Vec<_> = renames
+                        .iter()
+                        .flat_map(|(old, new)| [old.clone(), new.clone()])
+                        .collect();
+                    if !names.is_empty() {
+                        let present = self.repo.tracked(&names)?;
+                        let moved: Vec<_> = renames
+                            .into_iter()
+                            .filter(|(old, new)| !present.contains(old) && present.contains(new))
+                            .collect();
+                        self.move_copies(&moved, false)?;
+                    }
+                }
+                Err(error) => self.log(&format!("committed rename detection skipped: {error:#}")),
+            }
+        }
+        self.index.execute(
+            "INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            rusqlite::params![key, self.repo.head],
+        )?;
+        Ok(())
     }
 
     fn apply_git_renames(&self, renames: &[(String, String)]) -> Result<()> {
@@ -177,6 +220,7 @@ impl LoopStore {
             Ok(renames) => self.apply_git_renames(&renames)?,
             Err(error) => self.log(&format!("staged rename detection skipped: {error:#}")),
         }
+        self.follow_committed_renames()?;
         self.follow_undone_renames()?;
         if let Some(signature) = self.repo.index_signature() {
             self.index.execute("INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![key, signature])?;
@@ -199,6 +243,7 @@ impl LoopStore {
         }
         let changes = self.repo.changes()?;
         self.apply_git_renames(&changes.renames)?;
+        self.follow_committed_renames()?;
         self.follow_undone_renames()?;
         if let Some(signature) = self.repo.index_signature() {
             self.index.execute("INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![key, signature])?;

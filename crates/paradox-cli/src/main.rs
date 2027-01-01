@@ -41,6 +41,8 @@ fn capture(args: &[OsString], index: usize) {
         }
     };
     if let Some(event) = &options.hook {
+        // Interrupted while it holds Git's lock, it must still remove it.
+        paradox_core::git::outlive_ctrl_c();
         if let Err(error) = workflow::hook(event, &args[..index]) {
             paradox_core::store::log_at(&repo.store, &format!("{event}: {error:#}"));
             if event == "pre-commit" {
@@ -164,6 +166,10 @@ fn main() {
             return;
         }
         Route::Git => {
+            if let Some(refusal) = workflow::note_in_rebase(&args) {
+                eprintln!("paradox: {refusal}");
+                std::process::exit(1);
+            }
             safety::before_git(&args);
             paradox_core::git::passthrough(&args)
         }
@@ -215,7 +221,8 @@ fn workflow_result(result: anyhow::Result<i32>) -> i32 {
     match result {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("paradox: {error:#}");
+            let error = format!("{error:#}");
+            eprintln!("paradox: {}", paradox_core::address::hide_passwords(&error));
             1
         }
     }

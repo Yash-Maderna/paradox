@@ -84,7 +84,7 @@ that. Never track files that hold passwords or keys.
 You may put a short note on the first line of a file you edit, for example
 `//> fix the total` (`#>` in Python or shell, `/*> ... */` in CSS, `<!--> ... -->` in
 HTML). It becomes the name of that version, and Paradox keeps it out of commits.
-Do not add one to JSON.
+Do not add one to JSON or to a kind of file not named here: it would be committed.
 
 ## 5. Go back
 

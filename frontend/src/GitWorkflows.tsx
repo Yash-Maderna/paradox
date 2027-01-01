@@ -3,7 +3,7 @@ import { Share2Icon, ReloadIcon, StopIcon } from '@radix-ui/react-icons'
 import { createActionsApi } from './actions-api'
 import type { ActionPlan, ActionsApi, ActionsState, Blame, Conflict, FileHistory, GitAction, Progress } from './actions-api'
 import type { GitCommand, Status } from './types'
-import { displayPath, relativeDate } from './format'
+import { displayPath, relativeDate, sameLineEnds } from './format'
 
 const message = (error: unknown) => error instanceof Error ? error.message : 'The operation could not finish.'
 export function GitWorkflows({ record, status, onChanged, onBusy, suppliedApi }: { record: (commands: GitCommand[]) => void; status: Status; onChanged: () => void; onBusy: (busy: boolean) => void; suppliedApi?: ActionsApi }) {
@@ -113,7 +113,7 @@ function FileInspector({ api, status, busy, onChanged, report }: { api: ActionsA
   async function resolve(choice: 'ours' | 'theirs' | 'manual') {
     if (!conflict || loading) return
     setLoading(true); report('')
-    try { await api.resolve({ path: loadedPath, token: conflict.token, choice, ...(choice === 'manual' ? { result } : {}), mark_resolved: true }); setConflict(null); onChanged() }
+    try { await api.resolve({ path: loadedPath, token: conflict.token, choice, ...(choice === 'manual' ? { result: sameLineEnds(result, conflict.result) } : {}), mark_resolved: true }); setConflict(null); onChanged() }
     catch (reason) { report(message(reason)) } finally { setLoading(false) }
   }
   return <section><h3>Inspect a file</h3><div className="workflow-form"><label>Repository-relative file path<input list="changed-file-paths" value={path} onChange={event => setPath(event.target.value)} placeholder="src/main.rs" disabled={busy || loading} /></label><datalist id="changed-file-paths">{status.files.map(file => <option key={file.path} value={file.path} />)}</datalist><div className="toolbar"><button disabled={busy || loading || !path} onClick={() => void inspect('history')}>File Git history</button><button disabled={busy || loading || !path} onClick={() => void inspect('blame')}>Blame</button><button disabled={busy || loading || !path} onClick={() => void inspect('conflict')}>Resolve conflict</button></div></div>

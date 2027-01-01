@@ -170,6 +170,8 @@ Messages use `//>`, `#>`, `-->`, `-- >`, `;>`, `%>`, `/*> message */` or
 line two. Closed markers must end on that line; code after a closing delimiter
 is not a marker. A style counts only where it is a comment in that kind of file:
 `#>` is a note in Python but text in Markdown, and `.txt` files accept only `//>`.
+After `paradox commit`, a new first line such as `//> text` in a Python file is named with
+the right form and a way to take it back; plain `git commit` does not give this warning.
 Scala's `//> using` and markers without text are left alone. An unchanged message line gets an automatic diff label instead.
 JSON always gets an automatic label. No working file is edited by capture.
 Loop storage requires UTF-8 paths. Repository paths containing line breaks are
@@ -240,9 +242,10 @@ per worktree in `<git-common-dir>/paradox/tracked.toml`; unrelated new directori
 Existing loops remain available after untracking. Git-reported renames carry loop
 history to the new path, and back again when the rename is undone or the other
 branch still has the old name. Otherwise branch changes do not move loops; each
-loop retains its recorded commit SHA. A rename that plain Git commits before any
-Paradox command, hook or `paradox init` setup sees it is not followed: the earlier
-copies stay listed under the old name (`paradox loops OLD`).
+loop retains its recorded commit SHA. A rename that plain Git commits before
+Paradox sees it is followed the next time Paradox looks at the project, if the
+branch grew from the last commit Paradox saw there. After more than 200 new commits
+only the newest 200 are searched.
 
 M3 migrates the M2 index transactionally while preserving IDs and blobs. Temporary
 rewind pins recover after a crash without clearing permanent user pins. A short
@@ -295,6 +298,23 @@ under `retention_hours` (default 24), is among its newest `retention_min_loops`
 Unrelated commits and pulls never shorten this window. Size-cap eviction removes
 oldest unpinned loops but never a file's newest loop; if protected history exceeds
 the cap, Paradox warns and keeps it. Other worktrees purge their own loops.
+
+The page, its messages and command log, Paradox's own error messages and its log
+file hide passwords in remote addresses (`https://•••@host/...`). The stored address
+is not changed, and commands passed on to Git, such as `paradox remote -v`, print
+what Git prints.
+
+VS Code runs the save command through a shell. Files whose name contains `$`, a
+backtick or `"` are therefore left out there; the watcher and commits still save them.
+
+A note in a file of a multi-commit `git cherry-pick`, `revert` or rebase stays in the
+working file after Git made the commit. Git then sees a local change and can stop at the
+next commit; remove the note line and continue.
+
+A pull in the page previews with what was fetched last. Files that only the newly
+fetched commits would overwrite are not named in that preview.
+
+Paradox needs Git 2.31 or newer.
 
 ## Verification
 
@@ -391,8 +411,8 @@ that repository on exit. It enforces the same stored per-OS ceiling.
 
 Rebase conflict continuation has one safety restriction: remove any line-1 AI
 message marker from each resolved working file and stage it again before using
-Continue. This check is made by the browser page; `git rebase --continue` in a
-terminal commits what was staged, including a marker. The page refuses a marked resolution without changing files or the
+Continue. The browser page and `paradox rebase --continue` check this; plain
+`git rebase --continue` commits what was staged, including a marker. They refuse a marked resolution without changing files or the
 index, because Git requires working/index equality and may select its commit
 tree before running commit hooks. A rebase `prepare-commit-msg` hook that changes
 the selected staged tree also stops continuation; that user hook may already

@@ -1231,3 +1231,66 @@ fn a_new_worktree_at_the_old_place_does_not_take_the_moved_ones_copies() {
         }
     }
 }
+
+#[test]
+fn a_rename_committed_before_paradox_looked_is_followed() {
+    let root = fixture();
+    let path = root.path();
+    let mut store = open(path);
+    let text = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
+    let id = save(&mut store, "a.ts", text.as_bytes());
+    git(path, &["commit", "-qam", "text"]);
+    store.capture(&[]).unwrap();
+    drop(store);
+    git(path, &["mv", "a.ts", "between.ts"]);
+    git(path, &["commit", "-qm", "moved"]);
+    git(path, &["mv", "between.ts", "moved.ts"]);
+    git(path, &["commit", "-qm", "moved again"]);
+    let mut store = open(path);
+    store.capture(&[]).unwrap();
+    assert!(
+        store
+            .loops("moved.ts")
+            .unwrap()
+            .iter()
+            .any(|row| row.id == id)
+    );
+    // Another branch still has the old name, and its copies with it.
+    drop(store);
+    git(path, &["checkout", "-q", "-b", "side", "HEAD~2"]);
+    let mut store = open(path);
+    store.capture(&[]).unwrap();
+    assert!(store.loops("a.ts").unwrap().iter().any(|row| row.id == id));
+}
+
+#[test]
+fn copies_stay_in_the_order_they_were_made_when_the_clock_goes_back() {
+    let root = fixture();
+    let mut store = open(root.path());
+    let first = save(&mut store, "a.ts", b"first\n");
+    store
+        .index
+        .execute("UPDATE loops SET ts=ts+86400000", [])
+        .unwrap();
+    let second = save(&mut store, "a.ts", b"second\n");
+    let ids: Vec<_> = store
+        .loops("a.ts")
+        .unwrap()
+        .iter()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(ids, [second, first]);
+    // The first text again is a new save, not the one already known.
+    let third = save(&mut store, "a.ts", b"first\n");
+    assert!(third > second);
+}
+
+#[test]
+fn a_note_in_an_old_encoding_is_shown_as_the_label() {
+    let root = fixture();
+    let mut store = open(root.path());
+    save(&mut store, "a.ts", b"//> caf\xe9 opened\ncode\n");
+    let rows = store.loops("a.ts").unwrap();
+    assert_eq!(rows[0].message, "caf\u{fffd} opened");
+    assert!(!rows[0].auto_label);
+}

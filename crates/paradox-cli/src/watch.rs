@@ -219,6 +219,33 @@ pub fn run(args: &[OsString], index: usize) -> Result<i32> {
     } else {
         paradox_core::watch::session_token()?
     };
+    // The folder the person was in can be deleted or renamed, also by a branch
+    // switch. Git would then fail in it, and nothing would be saved any more.
+    let mut globals = Vec::new();
+    let mut options = args[..index].iter();
+    while let Some(option) = options.next() {
+        match option.to_str() {
+            Some("-C") => {
+                options.next();
+            }
+            Some("-c") => {
+                globals.push(option.clone());
+                globals.extend(options.next().cloned());
+            }
+            Some(text) if text.starts_with("-C") => {}
+            _ => globals.push(option.clone()),
+        }
+    }
+    let own_places = globals
+        .iter()
+        .any(|option| option.to_string_lossy().starts_with("--"));
+    let repo = if own_places {
+        repo // Such a path can depend on the folder; leave everything as given.
+    } else {
+        globals.extend([OsString::from("-C"), repo.root.as_os_str().to_owned()]);
+        std::env::set_current_dir(&repo.root)?;
+        Repo::discover(&globals)?
+    };
     paradox_core::watch::run(repo, token)?;
     Ok(0)
 }
