@@ -1,6 +1,6 @@
 //! Explicit, session-only native filesystem watching. No polling or service setup.
 use crate::blob::{atomic_write, reject_link};
-use crate::repo::{Loose, Repo};
+use crate::repo::{Loose, Repo, same_place};
 use crate::store::{LoopStore, log_at, now};
 use anyhow::{Context, Result, ensure};
 use fs2::FileExt;
@@ -251,6 +251,7 @@ fn tracked(repo: &Repo) -> Result<TrackedPaths> {
     let ignored = ignored_paths(repo, &paths)?;
     let mut ignored: Vec<_> = ignored
         .split(|byte| *byte == 0)
+        .filter(|bytes| !bytes.is_empty())
         .filter_map(|bytes| std::str::from_utf8(bytes).ok())
         .collect();
     ignored.sort_unstable();
@@ -639,13 +640,11 @@ impl Coverage {
         let at = order.partition_point(|index| loose.key(self.files.path_at(*index)) < key);
         let found = self.files.path_at(*order.get(at)?);
         if !folder {
-            return (loose.key(found) == key).then(|| found.to_owned());
+            return (loose.key(found) == key && same_place(&self.root, name, found))
+                .then(|| found.to_owned());
         }
         let depth = name.split('/').count();
-        loose
-            .key(found)
-            .starts_with(&key)
-            .then(|| found.split('/').take(depth).collect::<Vec<_>>().join("/"))
+        (loose.key(found).starts_with(&key) && same_place(&self.root, name, found)).then(|| found.split('/').take(depth).collect::<Vec<_>>().join("/"))
     }
 
     /// A folder got a name that differs only in upper and lower case. Its watch
@@ -851,6 +850,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
     let mut touched_at = Some((Instant::now(), Instant::now()));
     // Whatever was changed while nobody watched is saved first.
     let mut look_at_all = true;
+    let mut failed_looks = 0_u32;
     let mut gather_until: Option<Instant> = None;
     coverage.interrupted = false;
     let result = (|| -> Result<()> {
@@ -909,7 +909,8 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
             }
             if waiting.is_none() && look_now {
                 touched_at = None;
-                let names: Vec<_> = if std::mem::take(&mut look_at_all) {
+                let everything = std::mem::take(&mut look_at_all);
+                let names: Vec<_> = if everything {
                     touched.clear();
                     coverage.files.iter().map(str::to_owned).collect()
                 } else {
@@ -946,7 +947,15 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                             bulk_started = Some(processed_time);
                         }
                     }
-                    Err(error) => log_at(&repo.store, &format!("watch neighbours: {error:#}")),
+                    Err(error) => {
+                        log_at(&repo.store, &format!("watch look: {error:#}"));
+                        failed_looks += 1;
+                        if everything && failed_looks < 10 && !stopping {
+                            look_at_all = true;
+                            let later = clock + Duration::from_secs(2);
+                            touched_at = Some((later, later));
+                        }
+                    }
                 }
                 continue;
             }

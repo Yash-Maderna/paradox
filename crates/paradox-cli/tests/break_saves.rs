@@ -277,3 +277,34 @@ fn a_long_folder_path_still_keeps_copies() {
     ok(px(&root, &["rewind", "a.ts", "1"]));
     assert_eq!(fs::read_to_string(root.join("a.ts")).unwrap(), "precious\n");
 }
+
+#[test]
+fn a_waiting_save_survives_a_commit_of_other_files() {
+    let root = started(&[("a.ts", "base\n")]);
+    let root = root.path();
+    ok(px(root, &["init"]));
+    fs::write(root.join("new.ts"), "base\n").unwrap();
+    git(root, &["add", "new.ts"]);
+    fs::write(root.join("new.ts"), "precious\n").unwrap();
+    paradox_core::pending::enqueue(&open(root), &[root.join("new.ts")]).unwrap();
+    fs::write(root.join("a.ts"), "done\n").unwrap();
+    git(root, &["commit", "-qm", "only one", "--", "a.ts"]);
+    assert_eq!(text(root, "new.ts"), "precious\n");
+}
+
+#[test]
+fn naming_a_folder_copies_only_what_changed() {
+    let root = started(&[]);
+    let root = root.path();
+    fs::create_dir(root.join("src")).unwrap();
+    for name in ["src/a.ts", "src/b.ts"] {
+        fs::write(root.join(name), "base\n").unwrap();
+    }
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "more"]);
+    ok(px(root, &["loop"]));
+    fs::write(root.join("src/a.ts"), "changed\n").unwrap();
+    ok(px(root, &["loop", "src"]));
+    assert_eq!(store(root).loops("src/a.ts").unwrap().len(), 1);
+    assert!(store(root).loops("src/b.ts").unwrap().is_empty());
+}

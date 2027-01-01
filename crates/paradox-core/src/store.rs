@@ -21,8 +21,8 @@ pub struct LoopStore {
     checked_dirs: HashSet<std::path::PathBuf>,
     /// Copies written by the capture that runs now, with their charged size.
     fresh: HashMap<String, u64>,
-    /// The files being saved were named, by a person or a program.
-    named: bool,
+    /// Files that a person or a program named one by one.
+    named: HashSet<String>,
     pub(crate) _lock: File,
 }
 impl Drop for LoopStore {
@@ -211,7 +211,11 @@ impl LoopStore {
             reject_link(&repo.store.join(file))?;
         }
         let index_path = repo.store.join("index.sqlite3");
-        let existing = fs::metadata(&index_path).is_ok_and(|m| m.len() > 0);
+        let existing = match fs::metadata(&index_path) {
+            Ok(meta) => meta.len() > 0,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error).context("could not look at the list of saved versions"),
+        };
         if !existing {
             keep_orphans(&repo.store)?;
         }
@@ -285,6 +289,15 @@ impl LoopStore {
             "CREATE TABLE IF NOT EXISTS loop_names(path TEXT NOT NULL,id INTEGER NOT NULL REFERENCES loops(id) ON DELETE CASCADE,at INTEGER NOT NULL,PRIMARY KEY(path,id)) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS loop_names_id ON loop_names(id);",
         )?;
+        // Before this was noted down, files with changes that Git was told to
+        // hide counted as unchanged. Look at them anew.
+        if !index.query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key='hidden_changes')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            index.execute_batch("BEGIN IMMEDIATE; DELETE FROM stat_cache WHERE last_hash=''; DELETE FROM meta WHERE key LIKE 'tracked_scan/%'; INSERT INTO meta VALUES('hidden_changes','1'); COMMIT;")?;
+        }
         // The exclusive repository lock proves any remaining operation leases
         // came from a terminated process. Permanent user pins are not in here.
         if index.query_row("SELECT EXISTS(SELECT 1 FROM operation_pins)", [], |row| {
@@ -303,7 +316,7 @@ impl LoopStore {
             pending_stats: Vec::new(),
             checked_dirs: HashSet::new(),
             fresh: HashMap::new(),
-            named: false,
+            named: HashSet::new(),
             _lock: lock,
         };
         if let Err(error) = crate::moved::adopt(&store) {
@@ -374,9 +387,12 @@ impl LoopStore {
     /// Explicit files are checked against Git using literal pathspecs; no tree scan.
     /// An empty selection scans only Git's tracked set, never new directories.
     pub fn capture(&mut self, inputs: &[std::path::PathBuf]) -> Result<CaptureReport> {
-        self.named = !inputs.is_empty();
+        self.named = inputs
+            .iter()
+            .filter_map(|input| self.repo.relative(input).ok())
+            .collect();
         let result = self.capture_inner(inputs, None);
-        self.named = false;
+        self.named.clear();
         result
     }
 
@@ -427,7 +443,7 @@ impl LoopStore {
             let path = if tracked.contains(&path) {
                 path
             } else {
-                self.repo.git_name(path)?
+                self.repo.spelled(path, &tracked)?
             };
             let full = self.repo.root.join(&path);
             let meta = fs::symlink_metadata(&full).ok();
@@ -531,12 +547,12 @@ impl LoopStore {
             match (meta, self.cache(path)?) {
                 (None, None) => {}
                 (None, Some(_)) => changed.push(path.clone()),
-                (Some(meta), Some(seen)) => {
-                    if stamp(&meta)? != (seen.0, seen.1) {
-                        changed.push(path.clone());
-                    }
+                (Some(meta), Some(seen)) if (seen.0, seen.1) == stamp(&meta)? => {}
+                (Some(meta), Some(seen)) if !seen.2.is_empty() => {
+                    changed.push(path.clone());
                 }
-                (Some(meta), None) => unknown.push((path.clone(), stamp(&meta)?)),
+                // An empty hash means: as in Git when last seen.
+                (Some(meta), _) => unknown.push((path.clone(), stamp(&meta)?)),
             }
         }
         if !unknown.is_empty() {
@@ -892,7 +908,7 @@ impl LoopStore {
         // Git can be told to hide changes.
         if cache
             .as_ref()
-            .is_some_and(|c| (c.0, c.1) == state && !(self.named && c.2.is_empty()))
+            .is_some_and(|c| (c.0, c.1) == state && !(c.2.is_empty() && self.named.contains(path)))
         {
             return Ok((false, false, false));
         }
@@ -1134,7 +1150,7 @@ impl LoopStore {
         let mut oldest = self
             .index
             .prepare(
-                "SELECT id,blob_hash FROM loops WHERE pinned=0 AND id NOT IN (SELECT MAX(id) FROM loops GROUP BY worktree,path) AND id NOT IN (SELECT MAX(id) FROM loops WHERE deleted=0 GROUP BY worktree,path) ORDER BY id",
+                "SELECT id,blob_hash FROM loops WHERE pinned=0 AND id NOT IN (SELECT MAX(id) FROM loops GROUP BY worktree,path) ORDER BY id IN (SELECT MAX(id) FROM loops WHERE deleted=0 GROUP BY worktree,path),id",
             )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<(i64, String)>>>()?

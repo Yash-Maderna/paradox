@@ -69,6 +69,25 @@ impl Loose {
     }
 }
 
+/// Whether the disk leads to one and the same place by both names. The
+/// second may also be a file inside the folder that the first one names.
+pub(crate) fn same_place(root: &Path, path: &str, name: &str) -> bool {
+    let depth = path.split('/').count();
+    let name = name.split('/').take(depth).collect::<Vec<_>>().join("/");
+    let (one, other) = (root.join(path), root.join(name));
+    #[cfg(unix)]
+    let place = |path: &Path| {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path)
+            .ok()
+            .map(|meta| (meta.dev(), meta.ino()))
+    };
+    #[cfg(not(unix))]
+    let place = |path: &Path| std::fs::canonicalize(path).ok();
+    // Both gone: a deleted file, asked for by its other name.
+    place(&one) == place(&other)
+}
+
 impl Repo {
     /// Refresh mutable HEAD for a long-lived UI session, retaining the rooted
     /// repository/worktree identity and without consulting process cwd anew.
@@ -356,53 +375,75 @@ impl Repo {
         // What Git does not know by this spelling it may know by another.
         let missing: Vec<_> = selected
             .iter()
-            .filter(|path| !tracked.contains(*path) && !self.root.join(path).is_dir())
+            .filter(|path| {
+                !tracked.contains(*path)
+                    && !(self.root.join(path).is_dir() && {
+                        let inside = format!("{path}/");
+                        tracked.iter().any(|name| name.starts_with(&inside))
+                    })
+            })
             .collect();
         if !missing.is_empty()
             && let Some(loose) = self.loose()?
         {
-            let keys: HashSet<_> = missing.iter().map(|path| loose.key(path)).collect();
+            let keys: std::collections::HashMap<_, _> = missing
+                .iter()
+                .map(|path| (loose.key(path), path.as_str()))
+                .collect();
+            let folders: Vec<_> = missing
+                .iter()
+                .filter(|path| self.root.join(path).is_dir())
+                .map(|path| (format!("{}/", loose.key(path)), path.as_str()))
+                .collect();
             let all = self.git(&["ls-files", "--cached", "-z"])?;
-            tracked.extend(
-                all.stdout
-                    .split(|byte| *byte == 0)
-                    .filter_map(|path| std::str::from_utf8(path).ok())
-                    .filter(|path| !path.is_empty() && keys.contains(&loose.key(path)))
-                    .map(str::to_owned),
-            );
+            for name in all
+                .stdout
+                .split(|byte| *byte == 0)
+                .filter_map(|name| std::str::from_utf8(name).ok())
+                .filter(|name| !name.is_empty())
+            {
+                let key = loose.key(name);
+                let meant = keys.get(&key).copied().or_else(|| {
+                    folders
+                        .iter()
+                        .find(|(folder, _)| key.starts_with(folder))
+                        .map(|(_, path)| *path)
+                });
+                if meant.is_some_and(|path| same_place(&self.root, path, name)) {
+                    tracked.insert(name.to_owned());
+                }
+            }
         }
         Ok(tracked)
     }
 
     /// How names are compared on this project's disk, `None` when exactly.
+    /// What this finds still has to be the same place.
     pub(crate) fn loose(&self) -> Result<Option<Loose>> {
+        if cfg!(any(windows, target_os = "macos")) {
+            return Ok(Some(Loose {
+                case: true,
+                accents: cfg!(target_os = "macos"),
+            }));
+        }
         let output = self
-            .background(&[
-                "config",
-                "--type=bool",
-                "--get-regexp",
-                r"^core\.(ignorecase|precomposeunicode)$",
-            ])
+            .background(&["config", "--type=bool", "--get", "core.ignorecase"])
             .output()?;
-        // The last word counts, as everywhere in Git's settings.
-        let text = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
-        let on = |name: &str| {
-            text.lines()
-                .rev()
-                .find_map(|line| line.strip_prefix(name))
-                .is_some_and(|value| value.trim() == "true")
-        };
-        let loose = Loose {
-            case: on("core.ignorecase "),
-            accents: cfg!(target_os = "macos") && on("core.precomposeunicode "),
-        };
-        Ok((loose.case || loose.accents).then_some(loose))
+        Ok((output.stdout.trim_ascii() == b"true").then_some(Loose {
+            case: true,
+            accents: false,
+        }))
     }
 
     /// The name Git knows a file by, when the disk spells it differently.
     pub fn git_name(&self, path: String) -> Result<String> {
         let found = self.git_tracked(std::slice::from_ref(&path))?;
-        if found.contains(&path) || self.root.join(&path).is_dir() {
+        self.spelled(path, &found)
+    }
+
+    /// The same, from a list that is already there.
+    pub(crate) fn spelled(&self, path: String, found: &HashSet<String>) -> Result<String> {
+        if found.is_empty() || found.contains(&path) {
             return Ok(path);
         }
         let Some(loose) = self.loose()? else {
@@ -410,8 +451,9 @@ impl Repo {
         };
         let key = loose.key(&path);
         Ok(found
-            .into_iter()
+            .iter()
             .find(|name| loose.key(name) == key)
+            .cloned()
             .unwrap_or(path))
     }
 
