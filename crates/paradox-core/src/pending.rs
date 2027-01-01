@@ -12,6 +12,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+const LARGEST: usize = 65_536;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 fn unique() -> String {
     format!(
@@ -44,14 +45,18 @@ pub fn enqueue(repo: &Repo, files: &[PathBuf]) -> Result<()> {
     let pending = repo.store.join("pending");
     // atomic_write creates and validates its parent; avoid doing it twice in
     // every simultaneous publisher.
-    atomic_write(
-        &pending.join(format!("{}.json", unique())),
-        &serde_json::to_vec(&Pending {
-            root: repo.root.clone(),
-            git_dir: repo.git_dir.clone(),
-            files: selected,
-        })?,
-    )?;
+    let mut marker = Pending {
+        root: repo.root.clone(),
+        git_dir: repo.git_dir.clone(),
+        files: selected,
+    };
+    let mut bytes = serde_json::to_vec(&marker)?;
+    if bytes.len() > LARGEST {
+        // No names at all mean every file of the project.
+        marker.files.clear();
+        bytes = serde_json::to_vec(&marker)?;
+    }
+    atomic_write(&pending.join(format!("{}.json", unique())), &bytes)?;
     Ok(())
 }
 fn available(store: &Path) -> Result<bool> {
@@ -88,7 +93,7 @@ fn drain(store: &mut LoopStore) -> Result<bool> {
         }
         let parsed = (|| -> Result<Pending> {
             ensure!(
-                fs::metadata(&target)?.len() <= 65_536,
+                fs::metadata(&target)?.len() <= LARGEST as u64,
                 "pending path marker is too large"
             );
             Ok(serde_json::from_slice(&fs::read(&target)?)?)

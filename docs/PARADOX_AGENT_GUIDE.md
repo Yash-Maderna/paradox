@@ -8,7 +8,8 @@ Before editing a tracked file, write a fresh one-line description on its first
 line using its comment syntax followed by `>`. Examples are `//> fix validation`,
 `#> handle empty input`, `-- > add index`, `;> update config`, `%> fix equation`,
 `/*> adjust spacing */` and `<!--> fix layout -->`. Include the closing delimiter
-for CSS and HTML forms. After a shebang or a standalone `<?php`, use line two.
+for CSS and HTML forms. In a kind of file without one of these comment forms write
+no message; it would be committed as text. After a shebang or a standalone `<?php`, use line two.
 Never insert comments into JSON; Paradox labels those edits automatically. A
 message left unchanged on the next save is stale and gets an automatic diff label.
 

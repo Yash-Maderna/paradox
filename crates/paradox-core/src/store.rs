@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use globset::GlobSet;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -252,16 +252,7 @@ impl LoopStore {
         })? {
             index.execute_batch("BEGIN IMMEDIATE; UPDATE loops SET pinned=0 WHERE id IN (SELECT id FROM operation_pins); DELETE FROM operation_pins; COMMIT;")?;
         }
-        let mut builder = GlobSetBuilder::new();
-        // Baseline secret protection cannot be disabled by replacing the config list.
-        for pattern in Config::default()
-            .secrets_denylist
-            .iter()
-            .chain(&config.secrets_denylist)
-        {
-            builder.add(GlobBuilder::new(pattern).case_insensitive(true).build()?);
-        }
-        let denylist = builder.build()?;
+        let denylist = config.denylist()?;
         let blobs = LocalStore::new(repo.store.join("blobs"), config.size_limit_bytes)?;
         let store = Self {
             repo,

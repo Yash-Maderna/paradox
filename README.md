@@ -35,7 +35,7 @@ Medians from the [last full test run](docs/milestones/M7.md), on GitHub's machin
 
 ## Build it
 
-You need Git, Rust (stable) and Node.js. Windows also needs the Visual Studio C++ Build Tools.
+You need Git 2.31 or newer, Rust (stable) and Node.js. Windows also needs the Visual Studio C++ Build Tools.
 
 ```text
 cd frontend

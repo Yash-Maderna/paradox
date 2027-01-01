@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { displayPath, shortRef } from '../format'
+import { displayPath, sameLineEnds, shortRef } from '../format'
 
 describe('Git path display', () => {
   it('preserves Unicode while making controls and bidi overrides visible', () => {
@@ -10,5 +10,13 @@ describe('Git path display', () => {
     expect(shortRef('refs/heads/main')).toBe('main')
     expect(shortRef('refs/remotes/origin/main')).toBe('origin/main')
     expect(shortRef('HEAD -> refs/heads/main')).toBe('HEAD -> refs/heads/main')
+  })
+})
+
+describe('sameLineEnds', () => {
+  it('gives a file its Windows line ends back', () => {
+    expect(sameLineEnds('a\nb\n', 'x\r\ny\r\n')).toBe('a\r\nb\r\n')
+    expect(sameLineEnds('a\nb\n', 'x\ny\n')).toBe('a\nb\n')
+    expect(sameLineEnds('a\n', '')).toBe('a\n')
   })
 })

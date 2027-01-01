@@ -259,6 +259,9 @@ pub fn execute_commit(
     {
         refuse_open_conflicts(&repo)?;
         refuse_new_secrets(&repo, &paths, &options)?;
+        // Ctrl+C reaches Git as well. Stay until it has ended, to put the
+        // person's own staging back.
+        crate::git::outlive_ctrl_c();
         let staged = selection.insert(StagedSelection::remember(&repo)?);
         let mut add = repo.globals.clone();
         add.extend([OsString::from("add"), OsString::from("-A")]);
@@ -270,9 +273,12 @@ pub fn execute_commit(
         let record = commit_command(crate::git::command(&add), capture_output)?;
         let code = record.exit_code;
         commands.push(record);
-        if code != 0 {
+        if code != 0 || crate::git::ctrl_c_pressed() {
             staged.restore()?;
-            return Ok(CommitOutcome { code, commands });
+            return Ok(CommitOutcome {
+                code: if code == 0 { 130 } else { code },
+                commands,
+            });
         }
     }
     let temporary = mandatory_hooks(&repo, executable, no_verify)?;
@@ -351,6 +357,77 @@ fn note_staged(hook: &Path, into: &Path) -> Result<()> {
     Ok(())
 }
 
+pub struct MisplacedNote {
+    /// Inside the project, with `/` between folders.
+    pub path: String,
+    pub used: &'static str,
+    pub right: &'static str,
+}
+
+/// Notes that the newest commit brought in because they were written the wrong
+/// way for their kind of file. A line that was there before is not one.
+pub fn misplaced_notes(repo: &Repo) -> Result<Vec<MisplacedNote>> {
+    let output = repo.git(&[
+        "diff-tree",
+        "--root",
+        "--no-commit-id",
+        "-r",
+        "-z",
+        "--raw",
+        "--no-abbrev",
+        "--find-renames",
+        "--diff-filter=AMR",
+        "HEAD",
+    ])?;
+    let blob = |oid: &str| repo.git(&["cat-file", "blob", oid]).map(|o| o.stdout);
+    let mut found = Vec::new();
+    let mut records = output.stdout.split(|byte| *byte == 0);
+    while let Some(header) = records.next() {
+        if header.is_empty() {
+            continue;
+        }
+        let header = std::str::from_utf8(header)?;
+        let fields: Vec<_> = header.split_ascii_whitespace().collect();
+        ensure!(fields.len() == 5, "invalid Git record");
+        let mut name = records.next().context("invalid Git record")?;
+        if fields[4].starts_with('R') {
+            name = records.next().context("invalid Git record")?;
+        }
+        let (Ok(name), true) = (std::str::from_utf8(name), fields[1].starts_with("100")) else {
+            continue;
+        };
+        // The file in the folder tells cheaply that there is nothing to see.
+        let path = Path::new(name);
+        let on_disk = repo.root.join(path);
+        if !fs::symlink_metadata(&on_disk).is_ok_and(|meta| meta.is_file()) {
+            continue;
+        }
+        let mut start = Vec::new();
+        let Ok(file) = fs::File::open(on_disk) else {
+            continue;
+        };
+        file.take(4096).read_to_end(&mut start)?;
+        if crate::message::misplaced(path, &start).is_none() {
+            continue;
+        }
+        let committed = blob(fields[3])?;
+        let Some((used, right)) = crate::message::misplaced(path, &committed) else {
+            continue;
+        };
+        if !fields[2].bytes().all(|digit| digit == b'0')
+            && crate::message::misplaced(path, &blob(fields[2])?).is_some()
+        {
+            continue;
+        }
+        found.push(MisplacedNote {
+            path: name.into(),
+            used,
+            right,
+        });
+    }
+    Ok(found)
+}
+
 const MAY_BE_EMPTY: &str = "PARADOX_MAY_BE_EMPTY";
 
 /// Git decides that there is something to commit before the notes are taken
@@ -398,15 +475,58 @@ pub fn mandatory_rebase_hooks(repo: &Repo, executable: &Path) -> Result<tempfile
     build_mandatory_hooks(repo, executable, false, true)
 }
 
+/// A folder whose programs may run. Some computers forbid that for temporary
+/// folders; Git then skips all hooks and would commit private notes.
+fn hook_folder(places: &[PathBuf]) -> Result<tempfile::TempDir> {
+    for place in places {
+        let Ok(folder) = tempfile::Builder::new()
+            .prefix("paradox-commit-hooks-")
+            .tempdir_in(place)
+        else {
+            continue;
+        };
+        if programs_run_in(folder.path())? {
+            return Ok(folder);
+        }
+    }
+    anyhow::bail!(
+        "nothing was committed: no folder was found in which Git hooks can run, so private notes could not be kept out"
+    )
+}
+
+#[cfg(unix)]
+fn programs_run_in(folder: &Path) -> Result<bool> {
+    let probe = folder.join("probe");
+    fs::write(&probe, "#!/bin/sh\nexit 0\n")?;
+    crate::setup::executable(&probe)?;
+    let mut ran = false;
+    for _ in 0..20 {
+        match std::process::Command::new(&probe).status() {
+            // Another thread is just starting a program and still holds the file.
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => {
+                ran = result.is_ok_and(|status| status.success());
+                break;
+            }
+        }
+    }
+    fs::remove_file(probe)?;
+    Ok(ran)
+}
+#[cfg(not(unix))]
+fn programs_run_in(_folder: &Path) -> Result<bool> {
+    Ok(true)
+}
+
 fn build_mandatory_hooks(
     repo: &Repo,
     executable: &Path,
     no_verify: bool,
     rebase: bool,
 ) -> Result<tempfile::TempDir> {
-    let temporary = tempfile::Builder::new()
-        .prefix("paradox-commit-hooks-")
-        .tempdir()?;
+    let temporary = hook_folder(&[std::env::temp_dir(), repo.git_dir.clone()])?;
     let hooks = crate::setup::hooks_dir(repo)?;
     if hooks.is_dir() {
         for entry in fs::read_dir(&hooks)? {
@@ -512,24 +632,7 @@ pub fn staged_marker_paths(repo: &Repo) -> Result<Vec<String>> {
             .spawn()?;
         let result = (|| -> Result<Vec<u8>> {
             let mut reader = BufReader::new(child.stdout.take().context("missing blob output")?);
-            let mut prefix = Vec::new();
-            for line in 0..2 {
-                let start = prefix.len();
-                Read::by_ref(&mut reader)
-                    .take(65_537)
-                    .read_until(b'\n', &mut prefix)?;
-                let value = &prefix[start..];
-                ensure!(
-                    value.len() <= 65_536,
-                    "staged header exceeds 64 KiB; inspect it before continuing rebase"
-                );
-                let first = value.strip_suffix(b"\n").unwrap_or(value);
-                let first = first.strip_suffix(b"\r").unwrap_or(first);
-                if line == 1 || !(first.starts_with(b"#!") || first == b"<?php") {
-                    break;
-                }
-            }
-            Ok(prefix)
+            Ok(note_lines(&mut reader)?.unwrap_or_else(|| b"\n".to_vec()))
         })();
         if result.as_ref().is_ok_and(Vec::is_empty) {
             ensure!(child.wait()?.success(), "could not inspect staged blob");
@@ -551,6 +654,107 @@ fn index_path(repo: &Repo) -> Result<PathBuf> {
     ))
 }
 
+/// The line that can hold a note, and a script's first line before it. None if
+/// the file starts with a very long line that is no note.
+fn note_lines(reader: &mut impl BufRead) -> Result<Option<Vec<u8>>> {
+    let mut prefix = Vec::new();
+    for line in 0..2 {
+        let start = prefix.len();
+        Read::by_ref(reader)
+            .take(65_537)
+            .read_until(b'\n', &mut prefix)?;
+        let value = &prefix[start..];
+        if value.len() > 65_536 {
+            let possible = [
+                b"//>".as_slice(),
+                b"#>",
+                b"--",
+                b";>",
+                b"%>",
+                b"/*>",
+                b"<!-->",
+                b"#!",
+            ]
+            .iter()
+            .any(|p| value.starts_with(p));
+            ensure!(
+                !possible,
+                "message line exceeds 64 KiB; shorten it before committing"
+            );
+            return Ok(None);
+        }
+        let first = value.strip_suffix(b"\n").unwrap_or(value);
+        let first = first.strip_suffix(b"\r").unwrap_or(first);
+        if line == 1 || !(first.starts_with(b"#!") || first == b"<?php") {
+            break;
+        }
+    }
+    Ok(Some(prefix))
+}
+
+/// One `git cat-file` that answers for many files. Starting one for each of a
+/// thousand files takes many seconds.
+struct Contents<'a> {
+    repo: &'a Repo,
+    running: Option<(
+        std::process::Child,
+        std::process::ChildStdin,
+        BufReader<std::process::ChildStdout>,
+    )>,
+}
+impl Drop for Contents<'_> {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+impl Contents<'_> {
+    fn stop(&mut self) {
+        if let Some((mut child, input, output)) = self.running.take() {
+            drop((input, output));
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// Whether the staged file starts with a note that has to be taken out.
+    fn has_note(&mut self, path: &Path, oid: &str) -> Result<bool> {
+        if self.running.is_none() {
+            let mut child = self
+                .repo
+                .command(&["cat-file", "--batch"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?;
+            let input = child.stdin.take().context("missing Git input")?;
+            let output = BufReader::new(child.stdout.take().context("missing Git output")?);
+            self.running = Some((child, input, output));
+        }
+        let (_, input, output) = self.running.as_mut().context("Git is not running")?;
+        input.write_all(format!("{oid}\n").as_bytes())?;
+        input.flush()?;
+        let mut header = String::new();
+        Read::by_ref(output).take(256).read_line(&mut header)?;
+        let fields: Vec<_> = header.split_ascii_whitespace().collect();
+        ensure!(
+            fields.len() == 3 && fields[0] == oid && fields[1] == "blob",
+            "Git could not read staged content"
+        );
+        let size: u64 = fields[2].parse()?;
+        let mut body = Read::by_ref(output).take(size);
+        let prefix = note_lines(&mut body)?;
+        if body.limit() > 8_388_608 {
+            // Quicker to start again than to read a huge file to its end.
+            self.stop();
+        } else {
+            std::io::copy(&mut body, &mut std::io::sink())?;
+            let mut end = [0];
+            output.read_exact(&mut end)?;
+            ensure!(end == *b"\n", "Git could not read staged content");
+        }
+        Ok(prefix.is_some_and(|prefix| crate::message::marker_range(path, &prefix).is_some()))
+    }
+}
+
 /// Stream the body through Git; memory is bounded by two permitted header lines.
 fn stripped_blob(repo: &Repo, path: &Path, oid: &str) -> Result<Option<String>> {
     if path
@@ -566,38 +770,9 @@ fn stripped_blob(repo: &Repo, path: &Path, oid: &str) -> Result<Option<String>> 
         .spawn()?;
     let result = (|| -> Result<Option<String>> {
         let mut reader = BufReader::new(source.stdout.take().context("missing blob output")?);
-        let mut prefix = Vec::new();
-        for line in 0..2 {
-            let start = prefix.len();
-            Read::by_ref(&mut reader)
-                .take(65_537)
-                .read_until(b'\n', &mut prefix)?;
-            let value = &prefix[start..];
-            if value.len() > 65_536 {
-                let possible = [
-                    b"//>".as_slice(),
-                    b"#>",
-                    b"--",
-                    b";>",
-                    b"%>",
-                    b"/*>",
-                    b"<!-->",
-                    b"#!",
-                ]
-                .iter()
-                .any(|p| value.starts_with(p));
-                ensure!(
-                    !possible,
-                    "message line exceeds 64 KiB; shorten it before committing"
-                );
-                return Ok(None);
-            }
-            let first = value.strip_suffix(b"\n").unwrap_or(value);
-            let first = first.strip_suffix(b"\r").unwrap_or(first);
-            if line == 1 || !(first.starts_with(b"#!") || first == b"<?php") {
-                break;
-            }
-        }
+        let Some(prefix) = note_lines(&mut reader)? else {
+            return Ok(None);
+        };
         let Some(range) = crate::message::marker_range(path, &prefix) else {
             return Ok(None);
         };
@@ -698,6 +873,10 @@ fn strip_index(repo: &Repo, committed_only: bool) -> Result<Vec<String>> {
         let mut records = output.stdout.split(|b| *b == 0);
         let mut updates = Vec::new();
         let mut names = Vec::new();
+        let mut contents = Contents {
+            repo,
+            running: None,
+        };
         while let Some(header) = records.next() {
             if header.is_empty() {
                 continue;
@@ -712,6 +891,11 @@ fn strip_index(repo: &Repo, committed_only: bool) -> Result<Vec<String>> {
             }
             // Git file names are bytes; only the ending matters for the note.
             let shown = String::from_utf8_lossy(name).into_owned();
+            if shown.to_ascii_lowercase().ends_with(".json")
+                || !contents.has_note(Path::new(&shown), fields[3])?
+            {
+                continue;
+            }
             if let Some(oid) = stripped_blob(repo, Path::new(&shown), fields[3])? {
                 if committed_only && oid != fields[2] {
                     continue;

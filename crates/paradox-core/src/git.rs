@@ -120,3 +120,50 @@ pub fn passthrough(args: &[OsString]) -> io::Result<i32> {
     unsafe { SetConsoleCtrlHandler(Some(console_handler), 0) };
     result
 }
+
+static CTRL_C: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on Ctrl+C, or a closing terminal, stops only the Git started here.
+/// This process goes on and cleans up. Only for commands that end by themselves.
+pub fn outlive_ctrl_c() {
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn signal(number: i32, handler: usize) -> usize;
+        }
+        extern "C" fn pressed(_: i32) {
+            CTRL_C.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        const IGNORED: usize = 1;
+        for number in [1, 2] {
+            // A handler, unlike ignoring, is not inherited by Git. What was
+            // ignored already, as with nohup, stays so.
+            unsafe {
+                if signal(number, pressed as *const () as usize) == IGNORED {
+                    signal(number, IGNORED);
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn SetConsoleCtrlHandler(
+                handler: Option<unsafe extern "system" fn(u32) -> i32>,
+                add: i32,
+            ) -> i32;
+        }
+        unsafe extern "system" fn pressed(event: u32) -> i32 {
+            let ours = event == 0 || event == 1;
+            if ours {
+                CTRL_C.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            i32::from(ours)
+        }
+        unsafe { SetConsoleCtrlHandler(Some(pressed), 1) };
+    }
+}
+
+pub fn ctrl_c_pressed() -> bool {
+    CTRL_C.load(std::sync::atomic::Ordering::SeqCst)
+}

@@ -1,19 +1,24 @@
 use similar::{ChangeTag, TextDiff};
 use std::path::Path;
 
+/// Where the first line ends. Very old Mac files have only carriage returns.
+fn line_end(bytes: &[u8]) -> Option<usize> {
+    bytes
+        .iter()
+        .position(|b| *b == b'\n')
+        .or_else(|| bytes.iter().position(|b| *b == b'\r'))
+}
+
 const BOM: &[u8] = b"\xef\xbb\xbf";
 
 /// Return only the permitted message line. A normal file never reads line two.
 pub fn message_line(bytes: &[u8]) -> &[u8] {
     let bytes = bytes.strip_prefix(BOM).unwrap_or(bytes);
-    let end = bytes
-        .iter()
-        .position(|b| *b == b'\n')
-        .unwrap_or(bytes.len());
+    let end = line_end(bytes).unwrap_or(bytes.len());
     let first = bytes[..end].strip_suffix(b"\r").unwrap_or(&bytes[..end]);
     if first.starts_with(b"#!") || first == b"<?php" {
         let rest = bytes.get(end + 1..).unwrap_or_default();
-        let end = rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len());
+        let end = line_end(rest).unwrap_or(rest.len());
         rest[..end].strip_suffix(b"\r").unwrap_or(&rest[..end])
     } else {
         first
@@ -23,12 +28,16 @@ pub fn message_line(bytes: &[u8]) -> &[u8] {
 /// A note must be a comment in its kind of file. Elsewhere the same characters
 /// are real content, such as `--> file:3` in a text file, and have to stay.
 fn comment_style(path: &Path, opening: &str) -> bool {
+    comment_styles(path).contains(&opening)
+}
+
+fn comment_styles(path: &Path) -> &'static [&'static str] {
     let extension = path
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let styles: &[&str] = match extension.as_str() {
+    match extension.as_str() {
         "json" | "log" | "csv" | "tsv" | "patch" | "diff" | "hs" | "lhs" => &[],
         "txt" | "text" | "rst" | "adoc" | "org" => &["//>"],
         "html" | "htm" | "xhtml" | "md" | "markdown" | "mdx" | "xml" | "svg" | "xaml" => &["<!-->"],
@@ -44,8 +53,33 @@ fn comment_style(path: &Path, opening: &str) -> bool {
         | "yaml" | "toml" | "ex" | "exs" | "jl" | "ps1" | "tcl" | "cmake" | "mk" | "env" => &["#>"],
         "css" => &["/*>"],
         _ => &["//>", "#>", "/*>", "<!-->"],
+    }
+}
+
+/// A first line that was surely meant as a note, but is none in this kind of
+/// file: how it was written, and how a note is written there.
+pub fn misplaced(path: &Path, bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    let line = message_line(bytes);
+    let used = ["//>", "#>"]
+        .into_iter()
+        .find(|opening| line.starts_with(opening.as_bytes()))?;
+    let said = &line[used.len()..];
+    let right = comment_styles(path);
+    if right.is_empty()
+        || right.contains(&used)
+        || !said.first()?.is_ascii_whitespace()
+        || said.trim_ascii().is_empty()
+        || used == "//>" && said.trim_ascii_start().starts_with(b"using ")
+    {
+        return None;
+    }
+    let right = match right[0] {
+        "--" => "-->",
+        "/*>" => "/*> ... */",
+        "<!-->" => "<!--> ... -->",
+        other => other,
     };
-    styles.contains(&opening)
+    Some((used, right))
 }
 
 /// Shared grammar for capture and the staged-content stripper added in M4.
@@ -108,10 +142,7 @@ pub fn marker_range(path: &Path, bytes: &[u8]) -> Option<std::ops::Range<usize>>
         return None;
     }
     let bom = if bytes.starts_with(BOM) { BOM.len() } else { 0 };
-    let first_end = bytes
-        .iter()
-        .position(|b| *b == b'\n')
-        .map_or(bytes.len(), |i| i + 1);
+    let first_end = line_end(bytes).map_or(bytes.len(), |i| i + 1);
     let first = bytes[bom..first_end]
         .strip_suffix(b"\n")
         .unwrap_or(&bytes[bom..first_end]);
@@ -121,10 +152,7 @@ pub fn marker_range(path: &Path, bytes: &[u8]) -> Option<std::ops::Range<usize>>
     } else {
         bom
     };
-    let end = bytes[start..]
-        .iter()
-        .position(|b| *b == b'\n')
-        .map_or(bytes.len(), |i| start + i + 1);
+    let end = line_end(&bytes[start..]).map_or(bytes.len(), |i| start + i + 1);
     Some(start..end)
 }
 
