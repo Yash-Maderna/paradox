@@ -414,8 +414,8 @@ coverage warning if the inotify watch limit is too low; `--status` repeats it. R
 A file that changes all the time is still saved every few seconds, and stopping
 first saves what is waiting. The session ends when its project folder is moved.
 A file that another program holds for a moment is tried again for about a minute.
-Windows can drop changes when many come at once, so the other files in a changed
-folder are checked there as well.
+Windows and macOS can miss changes when many come at once, so the other files in a
+changed folder are checked there as well.
 
 Background notices go to `<git-common-dir>/paradox/watch-output.log`; capture errors go to
 `<git-common-dir>/paradox/log`. See the [M4.5 verification report](milestones/M4.5.md).
