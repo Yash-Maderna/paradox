@@ -70,9 +70,18 @@ fn renamed_shell_hook(previous: &Path) -> Option<(String, PathBuf)> {
     let mut prefix = Vec::new();
     fs::File::open(source)
         .ok()?
-        .take(4096)
+        .take(65_536)
         .read_to_end(&mut prefix)
         .ok()?;
+    // A hook that looks for its own file, or is too long to hand over as an
+    // argument, has to run from its real file.
+    if prefix.len() >= 65_536
+        || prefix
+            .windows(b"BASH_SOURCE".len())
+            .any(|part| part == b"BASH_SOURCE")
+    {
+        return None;
+    }
     let header = std::str::from_utf8(prefix.split(|byte| *byte == b'\n').next()?).ok()?;
     let words: Vec<_> = header
         .strip_prefix("#!")?
@@ -101,9 +110,19 @@ fn renamed_shell_hook(previous: &Path) -> Option<(String, PathBuf)> {
 /// A moved program is looked up again. When it is gone the commit goes ahead,
 /// unless a message line that Paradox would have removed is about to be committed.
 const MISSING_BEFORE_COMMIT: &str = r#"if [ ! -x "$paradox_exe" ] && ! paradox_exe=$(command -v paradox); then
-  if git diff --cached --unified=0 --no-color --no-ext-diff --no-textconv | awk '
+  if git diff --cached --text --unified=0 --no-color --no-ext-diff --no-textconv -- ':(top)' ':(top,exclude,icase)*.json' | LC_ALL=C awk '
+    function note(text) {
+      sub(/^\357\273\277/, "", text)
+      if (text !~ /^(\/\/>|#>|;>|%>|\/\*>|<!-->|--[ \t]*>)[ \t]*[^ \t]/ || text ~ /^\/\/> using /) return 0
+      if (file ~ /\.(log|csv|tsv|patch|diff|hs|lhs)$/) return 0
+      if (file ~ /\.(txt|text|rst|adoc|org)$/) return text ~ /^\/\/>/
+      if (file ~ /\.(md|markdown|mdx|html|htm|xhtml|xml|svg|xaml)$/) return text ~ /^<!-->/
+      return 1
+    }
+    /^diff --git / { line = 0; file = ""; next }
+    /^\+\+\+ / && !line { file = tolower($0); sub(/[" \t]+$/, "", file); next }
     /^@@/ { split($3, at, /[+,]/); line = at[2]; next }
-    /^\+/ { if (line && line <= 2 && $0 ~ /^\+(\/\/>|#>|;>|%>|\/\*>|<!-->|--[ \t]*>)/) found = 1; line++ }
+    /^\+/ { if (line && line <= 2 && note(substr($0, 2))) found = 1; line++ }
     END { exit !found }'
   then
     echo 'paradox: the program was moved or removed, so its message lines (such as //> note) cannot be taken out. Nothing was committed. Remove those lines, or install Paradox again and run: paradox init' >&2
@@ -114,10 +133,48 @@ const MISSING_BEFORE_COMMIT: &str = r#"if [ ! -x "$paradox_exe" ] && ! paradox_e
 fi
 "#;
 
+const MANAGED: &str = "# Paradox managed hook";
+
 /// Git executes hooks through sh on all supported platforms, including Windows.
 pub fn hook_script(exe: &Path, previous: Option<&Path>, event: Option<&str>) -> Result<String> {
-    let mut script = String::from("#!/bin/sh\n# Paradox managed hook\n");
-    if let Some(previous) = previous {
+    script_for(exe, previous, event, false)
+}
+
+/// An installed hook finds the person's own hook beside itself, so that both
+/// keep working when the project folder is renamed or moved.
+fn script_for(
+    exe: &Path,
+    previous: Option<&Path>,
+    event: Option<&str>,
+    beside: bool,
+) -> Result<String> {
+    let mut script = format!("#!/bin/sh\n{MANAGED}\n");
+    if let (true, Some(previous)) = (beside, previous) {
+        let backup = previous
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("hook path must be UTF-8")?;
+        let name = backup.trim_end_matches(".paradox-original");
+        let run = if let Some((interpreter, _)) = renamed_shell_hook(previous) {
+            format!(
+                "( paradox_hook_body=$(cat -- \"$paradox_here\"/{}) || exit $?; {} -c \"$paradox_hook_body\" \"$paradox_here\"/{} \"$@\" )",
+                shell_quote(backup),
+                shell_quote(&interpreter),
+                shell_quote(name)
+            )
+        } else {
+            format!("\"$paradox_here\"/{} \"$@\"", shell_quote(backup))
+        };
+        let stop = if event == Some("post-commit") {
+            ""
+        } else {
+            " || exit $?"
+        };
+        script.push_str(&format!(
+            "paradox_here=$(dirname -- \"$0\")\nif [ -e \"$paradox_here\"/{} ]; then\n  {run}{stop}\nelse\n  echo 'paradox: your own {name} hook is missing, so it did not run' >&2\nfi\n",
+            shell_quote(backup)
+        ));
+    } else if let Some(previous) = previous {
         let invocation = if let Some((interpreter, original)) = renamed_shell_hook(previous) {
             let previous = previous.to_str().context("hook path must be UTF-8")?;
             let original = original.to_str().context("hook path must be UTF-8")?;
@@ -318,75 +375,22 @@ fn edit_config(repo: &Repo, edit: &Edit, uninstall: bool) -> Result<bool> {
     Ok(true)
 }
 
-pub fn install(repo: Repo, exe: &Path) -> Result<()> {
-    crate::migration::migrate(&repo)?;
-    let store = LoopStore::open(repo)?;
-    store.config.sync_safety_flag(&store.repo.store)?;
-    let repo = &store.repo;
-    let mut manifest = load_manifest(repo)?;
-    let hook_manifest_path = repo.store.join("setup-hooks.json");
-    let mut hook_manifest = load_manifest_at(&hook_manifest_path)?;
-    let hooks = hooks_dir(repo)?;
-    reject_link(&hooks)?;
-    directory(&hooks)?;
-    for event in ["pre-commit", "post-commit"] {
-        let path = hooks.join(event);
-        if let Some(record) = hook_manifest.hooks.iter_mut().find(|r| r.path == path) {
-            ensure!(
-                fs::read_to_string(&path).is_ok_and(|s| s == record.script),
-                "managed hook was edited; preserve it and resolve before reinstalling"
-            );
-            let script = hook_script(
-                exe,
-                record.backup.as_deref().filter(|p| runnable(p)),
-                Some(event),
-            )?;
-            if record.script != script {
-                atomic_write(&path, script.as_bytes())?;
-                executable(&path)?;
-                record.script = script;
-            }
-            if !record.owners.contains(&repo.worktree) {
-                record.owners.push(repo.worktree.clone());
-            }
-            write_manifest(&store, &hook_manifest_path, &hook_manifest)?;
-            continue;
-        }
-        let existing = fs::symlink_metadata(&path).ok();
-        ensure!(
-            existing
-                .as_ref()
-                .is_none_or(|m| m.is_file() || m.file_type().is_symlink()),
-            "hook must be a file"
-        );
-        let backup = existing
-            .is_some()
-            .then(|| hooks.join(format!("{event}.paradox-original")));
-        if let Some(backup) = &backup {
-            ensure!(
-                !backup.exists(),
-                "hook backup already exists; refusing to overwrite"
-            );
-        }
-        let script = hook_script(
-            exe,
-            backup.as_deref().filter(|_| runnable(&path)),
-            Some(event),
-        )?;
-        hook_manifest.hooks.push(Hook {
-            path: path.clone(),
-            backup: backup.clone(),
-            script: script.clone(),
-            owners: vec![repo.worktree.clone()],
-        });
-        write_manifest(&store, &hook_manifest_path, &hook_manifest)?;
-        if let Some(backup) = backup {
-            fs::rename(&path, backup)?;
-        }
-        atomic_write(&path, script.as_bytes())?;
-        executable(&path)?;
+/// Hooks that belong to more than this copy of the project are left alone:
+/// they would carry this computer's paths to other people or other projects.
+fn shared_hooks(repo: &Repo, hooks: &Path) -> Result<bool> {
+    if hooks.starts_with(&repo.common) || hooks.starts_with(&repo.git_dir) {
+        return Ok(false);
     }
-    let additions = [
+    let Ok(inside) = hooks.strip_prefix(&repo.root) else {
+        return Ok(true);
+    };
+    let inside = inside.to_str().context("hook path must be UTF-8")?;
+    let tracked = repo.git(&["--literal-pathspecs", "ls-files", "-z", "--", inside])?;
+    Ok(!tracked.stdout.is_empty())
+}
+
+fn additions() -> [Edit; 3] {
+    [
         Edit {
             file: ".vscode/settings.json".into(),
             parents: vec!["emeraldwalk.runonsave".into()],
@@ -405,7 +409,181 @@ pub fn install(repo: Repo, exe: &Path) -> Result<()> {
             key: "PostToolUse".into(),
             value: json!({"matcher":"Edit|Write|MultiEdit", "hooks":[{"type":"command", "command":"paradox loop --hook claude"}]}),
         },
-    ];
+    ]
+}
+
+/// Find a broken settings file before anything is changed.
+fn check_config(repo: &Repo, edit: &Edit) -> Result<()> {
+    let check = || -> Result<()> {
+        let path = config_path(repo, &edit.file)?;
+        if !path.exists() {
+            return Ok(());
+        }
+        let root = CstRootNode::parse(&fs::read_to_string(&path)?, &Default::default())?;
+        let value = root.to_serde_value().unwrap_or(Value::Null);
+        let mut parent = &value;
+        for key in &edit.parents {
+            ensure!(
+                parent.is_null() || parent.is_object(),
+                "its contents have an unexpected shape"
+            );
+            parent = &parent[key];
+        }
+        ensure!(
+            (parent.is_null() || parent.is_object())
+                && (parent[&edit.key].is_null() || parent[&edit.key].is_array()),
+            "its contents have an unexpected shape"
+        );
+        Ok(())
+    };
+    check().with_context(|| {
+        format!(
+            "nothing was installed, because {} could not be read",
+            edit.file
+        )
+    })
+}
+
+/// After a move the records still name the old place of the same hooks.
+/// In a copied project they name the hooks of the original.
+fn rehome(manifest: &mut Manifest, hooks: &Path, common: &Path) {
+    for event in ["pre-commit", "post-commit"] {
+        let here = hooks.join(event);
+        if manifest.hooks.iter().any(|record| record.path == here) {
+            continue;
+        }
+        if let Some(record) = manifest.hooks.iter_mut().find(|record| {
+            record.path.file_name() == here.file_name()
+                && (!record.path.exists()
+                    || here.starts_with(common) && !record.path.starts_with(common))
+                && fs::read_to_string(&here).is_ok_and(|text| text == record.script)
+        }) {
+            record.path = here;
+            record.backup = record
+                .backup
+                .as_ref()
+                .map(|_| hooks.join(format!("{event}.paradox-original")));
+        }
+    }
+}
+
+/// Never overwrite an older backup; give it a free name instead.
+fn set_aside(backup: &Path) -> Result<()> {
+    if fs::symlink_metadata(backup).is_err() {
+        return Ok(());
+    }
+    for number in 1..1000 {
+        let free = PathBuf::from(format!("{}.old-{number}", backup.display()));
+        if fs::symlink_metadata(&free).is_err() {
+            return Ok(fs::rename(backup, free)?);
+        }
+    }
+    anyhow::bail!("too many old hook backups; clean up the hooks folder first")
+}
+
+pub fn install(repo: Repo, exe: &Path) -> Result<()> {
+    crate::migration::migrate(&repo)?;
+    let store = LoopStore::open(repo)?;
+    store.config.sync_safety_flag(&store.repo.store)?;
+    let repo = &store.repo;
+    let mut manifest = load_manifest(repo)?;
+    let hook_manifest_path = repo.store.join("setup-hooks.json");
+    let mut hook_manifest = load_manifest_at(&hook_manifest_path)?;
+    let additions = additions();
+    for edit in &additions {
+        check_config(repo, edit)?;
+    }
+    let hooks = hooks_dir(repo)?;
+    rehome(&mut hook_manifest, &hooks, &repo.common);
+    let known = hook_manifest
+        .hooks
+        .iter()
+        .any(|record| record.path.parent() == Some(hooks.as_path()));
+    let events: &[&str] = if !known && shared_hooks(repo, &hooks)? {
+        eprintln!(
+            "paradox init: {} is shared with other people or projects, so no Git hooks were installed. Use `paradox commit`: plain `git commit` would keep your private notes in.",
+            hooks.display()
+        );
+        &[]
+    } else {
+        reject_link(&hooks)?;
+        directory(&hooks)?;
+        &["pre-commit", "post-commit"]
+    };
+    for &event in events {
+        let path = hooks.join(event);
+        // Another tool, such as Husky, can have written its own hook again.
+        let replaced = fs::read_to_string(&path).is_ok_and(|text| !text.contains(MANAGED));
+        if replaced && let Some(at) = hook_manifest.hooks.iter().position(|r| r.path == path) {
+            if let Some(backup) = &hook_manifest.hooks[at].backup {
+                set_aside(backup)?;
+            }
+            hook_manifest.hooks.remove(at);
+            write_manifest(&store, &hook_manifest_path, &hook_manifest)?;
+        }
+        if let Some(record) = hook_manifest.hooks.iter_mut().find(|r| r.path == path) {
+            ensure!(
+                !path.exists() || fs::read_to_string(&path).is_ok_and(|s| s == record.script),
+                "managed hook was edited; preserve it and resolve before reinstalling"
+            );
+            let script = script_for(
+                exe,
+                record.backup.as_deref().filter(|p| runnable(p)),
+                Some(event),
+                true,
+            )?;
+            if record.script != script || !path.exists() {
+                atomic_write(&path, script.as_bytes())?;
+                executable(&path)?;
+                record.script = script;
+            }
+            if !record.owners.contains(&repo.worktree) {
+                record.owners.push(repo.worktree.clone());
+            }
+            write_manifest(&store, &hook_manifest_path, &hook_manifest)?;
+            continue;
+        }
+        let existing = fs::symlink_metadata(&path).ok();
+        ensure!(
+            existing
+                .as_ref()
+                .is_none_or(|m| m.is_file() || m.file_type().is_symlink()),
+            "hook must be a file"
+        );
+        let ours = |path: &Path| fs::read_to_string(path).is_ok_and(|text| text.contains(MANAGED));
+        let original = hooks.join(format!("{event}.paradox-original"));
+        // Our own hook, but the record of it is lost. It must never be taken for
+        // the person's hook: it would call itself without end.
+        let orphan = existing.is_some() && ours(&path);
+        let backup = if orphan {
+            (original.exists() && !ours(&original)).then_some(original)
+        } else {
+            existing.is_some().then_some(original)
+        };
+        if let Some(backup) = backup.as_ref().filter(|_| !orphan) {
+            set_aside(backup)?;
+        }
+        let script = script_for(
+            exe,
+            backup
+                .as_deref()
+                .filter(|backup| runnable(if orphan { backup } else { &path })),
+            Some(event),
+            true,
+        )?;
+        hook_manifest.hooks.push(Hook {
+            path: path.clone(),
+            backup: backup.clone(),
+            script: script.clone(),
+            owners: vec![repo.worktree.clone()],
+        });
+        write_manifest(&store, &hook_manifest_path, &hook_manifest)?;
+        if let Some(backup) = backup.filter(|_| !orphan) {
+            fs::rename(&path, backup)?;
+        }
+        atomic_write(&path, script.as_bytes())?;
+        executable(&path)?;
+    }
     for edit in additions {
         if manifest
             .edits
@@ -441,24 +619,43 @@ pub fn install(repo: Repo, exe: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn uninstall(repo: Repo) -> Result<()> {
+/// Worktrees that still exist; a deleted one can no longer own a hook.
+fn living_worktrees(repo: &Repo) -> Result<Vec<String>> {
+    let output = repo.git(&["worktree", "list", "--porcelain"])?;
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .filter(|path| Path::new(path).exists())
+        .map(|path| blake3::hash(path.as_bytes()).to_hex().to_string())
+        .collect())
+}
+
+/// Returns false when something of Paradox had to stay.
+pub fn uninstall(repo: Repo) -> Result<bool> {
     let store = LoopStore::open(repo)?;
     let repo = &store.repo;
-    let mut manifest = load_manifest(repo)?;
-    for edit in &manifest.edits {
-        edit_config(repo, edit, true)?;
-    }
-    manifest.edits.clear();
+    let mut complete = true;
     let hook_manifest_path = repo.store.join("setup-hooks.json");
     let mut hook_manifest = load_manifest_at(&hook_manifest_path)?;
     let active = hooks_dir(repo)?;
+    rehome(&mut hook_manifest, &active, &repo.common);
+    let living = living_worktrees(repo)?;
     let mut retained = Vec::new();
     for mut hook in hook_manifest.hooks {
         if hook.path.parent() != Some(active.as_path()) {
+            if hook.path.exists() {
+                complete = false;
+                eprintln!(
+                    "paradox init: {} stays, because Git now uses the hooks in {}",
+                    hook.path.display(),
+                    active.display()
+                );
+            }
             retained.push(hook);
             continue;
         }
-        hook.owners.retain(|owner| owner != &repo.worktree);
+        hook.owners
+            .retain(|owner| owner != &repo.worktree && living.contains(owner));
         if !hook.owners.is_empty() {
             retained.push(hook);
             continue;
@@ -467,9 +664,21 @@ pub fn uninstall(repo: Repo) -> Result<()> {
         if fs::read_to_string(&hook.path).is_ok_and(|s| s == hook.script) {
             fs::remove_file(&hook.path)?;
             if let Some(backup) = &hook.backup {
-                fs::rename(backup, &hook.path)?;
+                if backup.exists() {
+                    fs::rename(backup, &hook.path)?;
+                } else {
+                    eprintln!(
+                        "paradox init: your own hook was no longer at {}",
+                        backup.display()
+                    );
+                }
             }
+        } else if !hook.path.exists()
+            || fs::read_to_string(&hook.path).is_ok_and(|text| !text.contains(MANAGED))
+        {
+            // It is already gone or belongs to another tool now.
         } else {
+            complete = false;
             eprintln!(
                 "paradox init: edited hook retained at {}",
                 hook.path.display()
@@ -479,8 +688,18 @@ pub fn uninstall(repo: Repo) -> Result<()> {
     }
     hook_manifest.hooks = retained;
     write_manifest(&store, &hook_manifest_path, &hook_manifest)?;
+    // Settings last: a broken file must not keep the hooks in place.
+    let mut manifest = load_manifest(repo)?;
+    manifest.edits.retain(|edit| {
+        edit_config(repo, edit, true)
+            .inspect_err(|error| {
+                complete = false;
+                eprintln!("paradox init: {} was left as it is: {error:#}", edit.file);
+            })
+            .is_err()
+    });
     save_manifest(&store, &manifest)?;
-    Ok(())
+    Ok(complete)
 }
 
 pub fn agent_rule(guide: Option<&Path>) -> String {

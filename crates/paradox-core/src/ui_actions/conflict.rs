@@ -120,7 +120,9 @@ pub fn resolve_conflict(repo: Repo, request: ResolveRequest) -> Result<Value> {
                 mode == "100644" || mode == "100755",
                 "Resolve linked/submodule conflicts with native Git in the terminal"
             );
-            Some(git.checked(&["cat-file", "blob", sha], None)?)
+            // As Git would write it: with line endings and filters applied.
+            let path = format!("--path={}", request.path);
+            Some(git.checked(&["cat-file", "--filters", &path, sha], None)?)
         } else {
             None
         }

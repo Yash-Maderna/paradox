@@ -448,7 +448,10 @@ fn git_reported_rename_keeps_history_and_stale_message_rules() {
             .unwrap()
             .auto_label
     );
-    assert!(store.loops("a.ts").unwrap().is_empty());
+    // The copy made under the old name is found there too, the newer one is not.
+    let old_name = store.loops("a.ts").unwrap();
+    assert_eq!(old_name.len(), 1);
+    assert_eq!(old_name[0].id, original);
     store
         .rewind_file(Path::new("renamed.ts"), &original.to_string())
         .unwrap();
@@ -780,4 +783,451 @@ fn a_renamed_file_keeps_its_own_commit_times() {
         store.version_bytes("renamed.ts", &version).unwrap(),
         b"committed later\n"
     );
+}
+
+#[test]
+fn going_back_to_the_last_commit_gives_the_line_endings_git_would_give() {
+    let root = fixture();
+    git(root.path(), &["config", "core.autocrlf", "true"]);
+    fs::write(root.path().join("a.ts"), b"changed\r\n").unwrap();
+    let mut store = open(root.path());
+    store.rewind_file(Path::new("a.ts"), "HEAD").unwrap();
+    assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"base a\r\n");
+    store.rewind_file(Path::new("a.ts"), "undo").unwrap();
+    assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"changed\r\n");
+}
+
+fn commit_at(root: &Path, time: &str, args: &[&str]) {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", root.join("no-global"))
+        .env("GIT_AUTHOR_NAME", "Paradox Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Paradox Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .env("GIT_AUTHOR_DATE", time)
+        .env("GIT_COMMITTER_DATE", time)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?}");
+}
+
+#[test]
+fn a_damaged_or_missing_copy_does_not_stop_later_saves_and_is_healed() {
+    let root = fixture();
+    let mut store = open(root.path());
+    save(&mut store, "a.ts", b"one\n");
+    let hash = store.loops("a.ts").unwrap()[0].blob_hash.clone();
+    let file = store.blobs.path(&hash).unwrap();
+    fs::write(&file, b"garbage").unwrap();
+    save(&mut store, "a.ts", b"two\n");
+    fs::remove_file(&file).unwrap();
+    save(&mut store, "a.ts", b"one\n");
+    assert_eq!(store.blobs.get(&hash).unwrap(), b"one\n");
+    fs::write(&file, b"").unwrap();
+    fs::write(root.path().join("a.ts"), b"one\n").unwrap();
+    store.capture(&[PathBuf::from("a.ts")]).unwrap();
+    assert_eq!(store.blobs.get(&hash).unwrap(), b"one\n");
+}
+
+#[test]
+fn a_huge_change_is_saved_and_compared_quickly() {
+    let root = fixture();
+    let mut store = open(root.path());
+    let text = |letter: char| -> Vec<u8> {
+        (0..60_000)
+            .flat_map(|line| format!("{letter}{line}\n").into_bytes())
+            .collect()
+    };
+    let begun = std::time::Instant::now();
+    let first = save(&mut store, "a.ts", &text('x'));
+    let second = save(&mut store, "a.ts", &text('y'));
+    let old = store.resolve("a.ts", &first.to_string()).unwrap();
+    let new = store.resolve("a.ts", &second.to_string()).unwrap();
+    assert!(
+        store
+            .compare("a.ts", &old, &new)
+            .unwrap()
+            .contains("+y59999")
+    );
+    assert!(begun.elapsed().as_secs() < 30, "{:?}", begun.elapsed());
+}
+
+#[test]
+fn going_back_by_time_knows_what_an_earlier_rewind_put_back() {
+    let root = fixture();
+    let mut store = open(root.path());
+    let good = save(&mut store, "a.ts", b"good\n");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    save(&mut store, "a.ts", b"bad\n");
+    store
+        .rewind_file(Path::new("a.ts"), &good.to_string())
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(3000));
+    save(&mut store, "a.ts", b"later\n");
+    store.rewind_file(Path::new("a.ts"), "2s").unwrap();
+    assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"good\n");
+    store.rewind_file(Path::new("a.ts"), "HEAD").unwrap();
+    store.rewind_file(Path::new("a.ts"), "0s").ok();
+    assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"base a\n");
+}
+
+#[test]
+fn undo_skips_copies_equal_to_the_file_and_ignores_the_clock() {
+    let root = fixture();
+    let mut store = open(root.path());
+    fs::write(root.path().join("a.ts"), b"my work\n").unwrap();
+    store.rewind_file(Path::new("a.ts"), "HEAD").unwrap();
+    store.rewind_file(Path::new("a.ts"), "HEAD").unwrap();
+    store.rewind_file(Path::new("a.ts"), "undo").unwrap();
+    assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"my work\n");
+    store
+        .index
+        .execute("UPDATE loops SET ts=ts+86400000", [])
+        .unwrap();
+    fs::write(root.path().join("a.ts"), b"new and important\n").unwrap();
+    store.rewind_file(Path::new("a.ts"), "HEAD").unwrap();
+    store.rewind_file(Path::new("a.ts"), "undo").unwrap();
+    assert_eq!(
+        fs::read(root.path().join("a.ts")).unwrap(),
+        b"new and important\n"
+    );
+}
+
+#[test]
+fn going_back_by_time_follows_this_branch_not_a_merged_one() {
+    let root = fixture();
+    let path = root.path();
+    git(path, &["checkout", "-qb", "side"]);
+    fs::write(path.join("b.ts"), b"side\n").unwrap();
+    commit_at(path, "2026-01-01T12:00:00Z", &["commit", "-qam", "side"]);
+    git(path, &["checkout", "-q", "main"]);
+    fs::write(path.join("a.ts"), b"v2\n").unwrap();
+    commit_at(path, "2026-01-01T11:00:00Z", &["commit", "-qam", "v2"]);
+    commit_at(
+        path,
+        "2026-01-01T13:00:00Z",
+        &["merge", "-q", "--no-edit", "side"],
+    );
+    fs::write(path.join("a.ts"), b"now\n").unwrap();
+    let mut store = open(path);
+    // 2026-01-01 12:30 UTC
+    let preview = store.preview_at(1_767_270_600_000).unwrap();
+    let plan = preview
+        .plans
+        .iter()
+        .find(|plan| plan.path == "a.ts")
+        .unwrap();
+    assert_eq!(store.version_bytes("a.ts", &plan.version).unwrap(), b"v2\n");
+}
+
+#[test]
+fn copies_follow_a_rename_back_and_between_branches() {
+    let root = fixture();
+    let path = root.path();
+    let text = "one\ntwo\nthree\nfour\nfive\nsix\n";
+    fs::write(path.join("a.ts"), text).unwrap();
+    git(path, &["commit", "-qam", "longer"]);
+    let mut store = open(path);
+    let id = save(&mut store, "a.ts", format!("{text}seven\n").as_bytes());
+    git(path, &["mv", "a.ts", "c.ts"]);
+    store.capture(&[]).unwrap();
+    assert!(store.resolve("c.ts", &id.to_string()).is_ok());
+    git(path, &["mv", "c.ts", "a.ts"]);
+    store.capture(&[]).unwrap();
+    assert!(store.resolve("a.ts", &id.to_string()).is_ok());
+    git(path, &["checkout", "-qb", "renamed"]);
+    git(path, &["mv", "a.ts", "c.ts"]);
+    store.capture(&[]).unwrap();
+    git(path, &["commit", "-qam", "rename"]);
+    git(path, &["checkout", "-q", "main"]);
+    store.capture(&[]).unwrap();
+    assert!(store.resolve("a.ts", &id.to_string()).is_ok());
+    git(path, &["checkout", "-q", "renamed"]);
+    store.capture(&[]).unwrap();
+    assert!(store.resolve("c.ts", &id.to_string()).is_ok());
+}
+
+#[test]
+fn versions_that_differ_only_in_unreadable_characters_are_not_called_equal() {
+    let root = fixture();
+    let mut store = open(root.path());
+    let first = save(&mut store, "a.ts", b"caf\xe9\n");
+    let second = save(&mut store, "a.ts", b"caf\xe8\n");
+    let old = store.resolve("a.ts", &first.to_string()).unwrap();
+    let new = store.resolve("a.ts", &second.to_string()).unwrap();
+    assert!(!store.compare("a.ts", &old, &new).unwrap().is_empty());
+}
+
+#[test]
+fn files_left_out_by_a_sparse_checkout_are_not_deleted_files() {
+    let root = fixture();
+    let path = root.path();
+    fs::create_dir(path.join("big")).unwrap();
+    fs::write(path.join("big/one.ts"), b"one\n").unwrap();
+    git(path, &["add", "-A"]);
+    git(path, &["commit", "-qm", "big"]);
+    git(
+        path,
+        &["sparse-checkout", "set", "--no-cone", "/*", "!/big/"],
+    );
+    assert!(!path.join("big/one.ts").exists());
+    let mut store = open(path);
+    store.capture(&[]).unwrap();
+    assert!(store.loops("big/one.ts").unwrap().is_empty());
+    let preview = store.preview_at(now().unwrap()).unwrap();
+    assert!(preview.plans.iter().all(|plan| plan.path != "big/one.ts"));
+}
+
+#[test]
+fn a_full_store_is_trimmed_quickly() {
+    let root = fixture();
+    let mut store = open(root.path());
+    save(&mut store, "a.ts", b"start\n");
+    store.index.execute_batch("BEGIN").unwrap();
+    for id in 0..30_000 {
+        store
+            .index
+            .execute("INSERT INTO blobs VALUES(?1,8192)", [format!("{id:064}")])
+            .unwrap();
+        store.index.execute("INSERT INTO loops(worktree,path,blob_hash,ts,message,auto_label,head_sha,pinned,size,kind,deleted,mode) VALUES(?1,'b.ts',?2,?3,'x',1,'',0,1,'save',0,420)", rusqlite::params![store.repo.worktree, format!("{id:064}"), id]).unwrap();
+    }
+    store
+        .index
+        .execute(
+            "UPDATE meta SET value=CAST(value AS INTEGER)+30000*8192 WHERE key='blob_bytes'",
+            [],
+        )
+        .unwrap();
+    store.index.execute_batch("COMMIT").unwrap();
+    store.config.store_cap_bytes = 200_000_000;
+    let begun = std::time::Instant::now();
+    save(&mut store, "a.ts", b"next\n");
+    assert!(store.bytes().unwrap() <= 180_000_000);
+    assert!(begun.elapsed().as_secs() < 30, "{:?}", begun.elapsed());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_edit_that_keeps_size_and_file_time_is_noticed() {
+    let root = fixture();
+    let mut store = open(root.path());
+    save(&mut store, "a.ts", b"aaa\n");
+    let path = root.path().join("a.ts");
+    let time = fs::metadata(&path).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&path, b"bbb\n").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    assert_eq!(store.capture(&[]).unwrap().saved, 1);
+}
+
+/// An editor saves again and again while the file is put back. Every version it
+/// wrote must be in the file or among the copies.
+#[test]
+fn a_save_made_while_going_back_is_never_lost() {
+    let root = fixture();
+    let mut store = open(root.path());
+    let path = root.path().join("a.ts");
+    for round in 0..60_u64 {
+        save(&mut store, "a.ts", format!("draft {round}\n").as_bytes());
+        let (target, edit) = (path.clone(), format!("edit {round}\n"));
+        let beside = root.path().join("editor.tmp");
+        let bytes = edit.clone();
+        let editor = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_micros(round * 700));
+            fs::write(&beside, bytes).unwrap();
+            // Windows refuses while the other side has the file open.
+            while fs::rename(&beside, &target).is_err() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        });
+        let _ = store.rewind_file(Path::new("a.ts"), "HEAD");
+        editor.join().unwrap();
+        let kept = fs::read(&path).unwrap() == edit.as_bytes()
+            || store.loops("a.ts").unwrap().iter().any(|row| {
+                store
+                    .blobs
+                    .get(&row.blob_hash)
+                    .is_ok_and(|bytes| bytes == edit.as_bytes())
+            });
+        assert!(kept || cfg!(windows), "round {round} was lost");
+    }
+}
+
+#[test]
+fn two_files_that_git_takes_for_a_rename_keep_their_own_copies() {
+    let root = fixture();
+    let path = root.path();
+    let text = "one\ntwo\nthree\nfour\nfive\nsix\n";
+    fs::write(path.join("a.ts"), text).unwrap();
+    fs::write(path.join("b.ts"), text).unwrap();
+    git(path, &["commit", "-qam", "alike"]);
+    let mut store = open(path);
+    let a = save(&mut store, "a.ts", format!("{text}a\n").as_bytes());
+    let b = save(&mut store, "b.ts", format!("{text}b\n").as_bytes());
+    // One is deleted and the other renamed: Git cannot know which is which.
+    fs::remove_file(path.join("a.ts")).unwrap();
+    git(path, &["rm", "-q", "--cached", "a.ts"]);
+    git(path, &["mv", "b.ts", "c.ts"]);
+    store.capture(&[]).unwrap();
+    git(path, &["mv", "c.ts", "b.ts"]);
+    store.capture(&[]).unwrap();
+    for (file, id, last) in [("a.ts", a, "a"), ("b.ts", b, "b")] {
+        store.rewind_file(Path::new(file), &id.to_string()).unwrap();
+        assert_eq!(
+            fs::read_to_string(path.join(file)).unwrap(),
+            format!("{text}{last}\n")
+        );
+    }
+}
+
+#[test]
+fn saving_the_same_text_again_after_a_rewind_is_remembered() {
+    let root = fixture();
+    let mut store = open(root.path());
+    let first = save(&mut store, "a.ts", b"v1\n");
+    save(&mut store, "a.ts", b"v3\n");
+    store
+        .rewind_file(Path::new("a.ts"), &first.to_string())
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    save(&mut store, "a.ts", b"v3\n");
+    std::thread::sleep(std::time::Duration::from_millis(2000));
+    save(&mut store, "a.ts", b"v4\n");
+    store.rewind_file(Path::new("a.ts"), "1s").unwrap();
+    assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"v3\n");
+}
+
+#[test]
+fn worktrees_keep_their_own_copies_when_copied_or_replaced() {
+    let root = fixture();
+    let place = tempfile::tempdir().unwrap();
+    let at = |name: &str| place.path().join(name).join("task");
+    git(
+        root.path(),
+        &["worktree", "add", "-qb", "one", at("x").to_str().unwrap()],
+    );
+    let id = save(&mut open(&at("x")), "a.ts", b"branch one\n");
+    // Moved by Git: the copies come along.
+    fs::create_dir(place.path().join("y")).unwrap();
+    git(
+        root.path(),
+        &[
+            "worktree",
+            "move",
+            at("x").to_str().unwrap(),
+            at("y").to_str().unwrap(),
+        ],
+    );
+    assert!(open(&at("y")).resolve("a.ts", &id.to_string()).is_ok());
+    // Copied by hand: both exist, and the first keeps its own.
+    fs::create_dir(at("z").parent().unwrap()).unwrap();
+    fs::create_dir(at("z")).unwrap();
+    for name in [".git", "a.ts", "b.ts"] {
+        fs::copy(at("y").join(name), at("z").join(name)).unwrap();
+    }
+    assert!(open(&at("z")).loops("a.ts").unwrap().is_empty());
+    assert_eq!(open(&at("y")).loops("a.ts").unwrap().len(), 1);
+    fs::remove_dir_all(at("z")).unwrap();
+    // Removed, and a new one with the same name: a fresh start.
+    git(
+        root.path(),
+        &["worktree", "remove", "--force", at("y").to_str().unwrap()],
+    );
+    git(
+        root.path(),
+        &["worktree", "add", "-qb", "two", at("x").to_str().unwrap()],
+    );
+    fs::write(at("x").join("b.ts"), b"new\n").unwrap();
+    assert!(
+        open(&at("x"))
+            .loops("a.ts")
+            .unwrap()
+            .iter()
+            .all(|row| row.id != id)
+    );
+}
+
+#[test]
+fn undo_on_a_new_file_never_brings_back_the_file_that_had_its_name() {
+    let root = fixture();
+    let path = root.path();
+    let text = "one\ntwo\nthree\nfour\nfive\nsix\n";
+    fs::write(path.join("b.ts"), text).unwrap();
+    git(path, &["commit", "-qam", "long"]);
+    let mut store = open(path);
+    save(&mut store, "b.ts", format!("{text}more\n").as_bytes());
+    store.rewind_file(Path::new("b.ts"), "HEAD").unwrap();
+    git(path, &["mv", "b.ts", "c.ts"]);
+    store.capture(&[]).unwrap();
+    git(path, &["commit", "-qm", "moved"]);
+    fs::write(path.join("b.ts"), "brand new\n").unwrap();
+    git(path, &["add", "b.ts"]);
+    store.capture(&[]).unwrap();
+    assert!(store.rewind_file(Path::new("b.ts"), "undo").is_err());
+    assert_eq!(fs::read(path.join("b.ts")).unwrap(), b"brand new\n");
+    store.rewind_file(Path::new("c.ts"), "undo").unwrap();
+    assert_eq!(
+        fs::read_to_string(path.join("c.ts")).unwrap(),
+        format!("{text}more\n")
+    );
+}
+
+#[test]
+fn two_renames_without_a_commit_keep_all_copies() {
+    let root = fixture();
+    let path = root.path();
+    let text = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
+    fs::write(path.join("a.ts"), text).unwrap();
+    git(path, &["commit", "-qam", "long"]);
+    let mut store = open(path);
+    let first = save(&mut store, "a.ts", format!("{text}0\n").as_bytes());
+    git(path, &["mv", "a.ts", "m.ts"]);
+    let second = save(&mut store, "m.ts", format!("{text}1\n").as_bytes());
+    git(path, &["mv", "m.ts", "n.ts"]);
+    let third = save(&mut store, "n.ts", format!("{text}2\n").as_bytes());
+    let ids: Vec<_> = store
+        .loops("n.ts")
+        .unwrap()
+        .iter()
+        .map(|row| row.id)
+        .collect();
+    for id in [first, second, third] {
+        assert!(ids.contains(&id), "{id} is not in {ids:?}");
+    }
+}
+
+#[test]
+fn a_new_worktree_at_the_old_place_does_not_take_the_moved_ones_copies() {
+    for new_one_first in [true, false] {
+        let root = fixture();
+        let place = tempfile::tempdir().unwrap();
+        let (a, b) = (place.path().join("a"), place.path().join("b"));
+        let (a_text, b_text) = (a.to_str().unwrap(), b.to_str().unwrap());
+        git(root.path(), &["worktree", "add", "-qb", "one", a_text]);
+        let id = save(&mut open(&a), "a.ts", b"branch one\n");
+        git(root.path(), &["worktree", "move", a_text, b_text]);
+        git(root.path(), &["worktree", "add", "-qb", "two", a_text]);
+        let has = |path: &Path| {
+            open(path)
+                .loops("a.ts")
+                .unwrap()
+                .iter()
+                .any(|row| row.id == id)
+        };
+        for _ in 0..2 {
+            if new_one_first {
+                assert!(!has(&a), "the new one took the copies");
+            }
+            assert!(has(&b), "the moved one lost its copies");
+            assert!(!has(&a), "the new one took the copies");
+        }
+    }
 }

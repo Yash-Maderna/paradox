@@ -731,3 +731,223 @@ fn continue_merge_strips_a_closed_ai_marker_from_the_resolved_index_only() {
         working
     );
 }
+
+#[test]
+fn a_hard_reset_keeps_untracked_files_that_stand_in_its_way() {
+    let f = Fixture::new();
+    f.initial();
+    fs::create_dir(f.0.path().join("lib")).unwrap();
+    f.write("lib/x.ts", b"x\n");
+    f.write("notes", b"notes\n");
+    f.commit("with a folder");
+    f.git(&["rm", "-rq", "lib", "notes"]);
+    f.git(&["commit", "-qm", "without"]);
+    f.write("lib", b"my only copy\n");
+    fs::create_dir(f.0.path().join("notes")).unwrap();
+    f.write("notes/mine.ts", b"also mine\n");
+    f.run(Action::Reset {
+        target: "HEAD~1".into(),
+        mode: ResetMode::Hard,
+    });
+    let store = LoopStore::open(f.repo()).unwrap();
+    for (path, wanted) in [
+        ("lib", b"my only copy\n".as_slice()),
+        ("notes/mine.ts", b"also mine\n"),
+    ] {
+        let on_disk = fs::read(f.0.path().join(path)).is_ok_and(|bytes| bytes == wanted);
+        let copied = store.loops(path).unwrap().iter().any(|row| {
+            let version = store.resolve(path, &row.id.to_string()).unwrap();
+            store.version_bytes(path, &version).unwrap() == wanted
+        });
+        assert!(on_disk || copied, "{path} was lost");
+    }
+}
+
+#[test]
+fn undo_after_a_page_action_gives_the_working_file_back() {
+    let f = Fixture::new();
+    f.initial();
+    f.write("a.ts", b"staged\n");
+    f.git(&["add", "a.ts"]);
+    f.write("a.ts", b"working\n");
+    f.write("new.ts", b"new file\n");
+    f.run(Action::Discard {
+        paths: vec!["a.ts".into(), "new.ts".into()],
+    });
+    let mut store = LoopStore::open(f.repo()).unwrap();
+    for (path, wanted) in [("a.ts", b"working\n".as_slice()), ("new.ts", b"new file\n")] {
+        store.rewind_file(path.as_ref(), "undo").unwrap();
+        assert_eq!(fs::read(f.0.path().join(path)).unwrap(), wanted);
+    }
+}
+
+#[test]
+fn taking_their_side_uses_the_line_endings_of_this_project() {
+    let f = Fixture::new();
+    f.write(".gitattributes", b"*.ts text eol=crlf\n");
+    f.initial();
+    f.git(&["checkout", "-qb", "topic"]);
+    f.write("a.ts", b"theirs\r\n");
+    f.commit("theirs");
+    f.git(&["checkout", "-q", "main"]);
+    f.write("a.ts", b"ours\r\n");
+    f.commit("ours");
+    assert!(!f.output(&["merge", "topic"]).status.success());
+    let conflict = ui_actions::conflict(f.repo(), "a.ts").unwrap();
+    let request =
+        json!({"path":"a.ts","token":conflict["token"],"choice":"theirs","mark_resolved":true});
+    ui_actions::resolve_conflict(f.repo(), serde_json::from_value(request).unwrap()).unwrap();
+    assert_eq!(fs::read(f.0.path().join("a.ts")).unwrap(), b"theirs\r\n");
+}
+
+#[test]
+fn a_binary_file_can_be_discarded_after_the_warning() {
+    let f = Fixture::new();
+    f.write("a.bin", b"\0old");
+    f.initial();
+    f.write("a.bin", b"\0new");
+    f.run(Action::Discard {
+        paths: vec!["a.bin".into()],
+    });
+    assert_eq!(fs::read(f.0.path().join("a.bin")).unwrap(), b"\0old");
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelling_lets_git_remove_its_lock() {
+    let f = Fixture::new();
+    f.initial();
+    f.git(&["checkout", "-qb", "topic"]);
+    f.write(".gitattributes", b"*.slow filter=slow\n");
+    for number in 0..40 {
+        f.write(&format!("{number}.slow"), b"text\n");
+    }
+    f.commit("slow files");
+    f.git(&["checkout", "-q", "main"]);
+    f.git(&["config", "filter.slow.smudge", "sleep 0.3; cat"]);
+    let cancel = Cancellation::new();
+    let stopper = cancel.clone();
+    let lock = f.0.path().join(".git/index.lock");
+    let seen = lock.clone();
+    let waiting = std::thread::spawn(move || {
+        for _ in 0..400 {
+            if seen.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        stopper.cancel();
+    });
+    let action: Action = serde_json::from_value(json!({"action":"merge","target":"topic"}))
+        .unwrap_or_else(|_| Action::Reset {
+            target: "topic".into(),
+            mode: ResetMode::Hard,
+        });
+    let plan = ui_actions::preview(f.repo(), action.clone()).unwrap();
+    let _ = ui_actions::execute(f.repo(), action, Some(&plan), cancel, |_| {});
+    waiting.join().unwrap();
+    assert!(!lock.exists(), "index.lock was left behind");
+}
+
+fn kept_anywhere(f: &Fixture, path: &str, wanted: &[u8]) -> bool {
+    let store = LoopStore::open(f.repo()).unwrap();
+    store.loops(path).unwrap().iter().any(|row| {
+        let version = store.resolve(path, &row.id.to_string()).unwrap();
+        store.version_bytes(path, &version).unwrap() == wanted
+    })
+}
+
+#[test]
+fn a_file_that_replaced_a_tracked_folder_is_saved_first() {
+    for hard in [true, false] {
+        let f = Fixture::new();
+        fs::create_dir(f.0.path().join("d")).unwrap();
+        f.write("d/x", b"x\n");
+        f.initial();
+        fs::remove_dir_all(f.0.path().join("d")).unwrap();
+        f.write("d", b"my only copy\n");
+        f.run(if hard {
+            Action::Reset {
+                target: "HEAD".into(),
+                mode: ResetMode::Hard,
+            }
+        } else {
+            Action::Discard {
+                paths: vec!["d/x".into()],
+            }
+        });
+        assert_eq!(fs::read(f.0.path().join("d/x")).unwrap(), b"x\n");
+        assert!(kept_anywhere(&f, "d", b"my only copy\n"), "hard={hard}");
+    }
+}
+
+#[test]
+fn ignored_files_that_a_switch_or_merge_overwrites_are_saved_first() {
+    for merge in [true, false] {
+        let f = Fixture::new();
+        f.write(".gitignore", b"n\n");
+        f.initial();
+        f.git(&["checkout", "-qb", "other"]);
+        f.write("n", b"theirs\n");
+        f.git(&["add", "-f", "n"]);
+        f.git(&["commit", "-qm", "n"]);
+        f.git(&["checkout", "-q", "main"]);
+        f.write("n", b"my own\n");
+        f.run(if merge {
+            Action::Merge {
+                revision: "other".into(),
+            }
+        } else {
+            Action::BranchSwitch {
+                name: "other".into(),
+            }
+        });
+        assert_eq!(fs::read(f.0.path().join("n")).unwrap(), b"theirs\n");
+        assert!(kept_anywhere(&f, "n", b"my own\n"), "merge={merge}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn discarding_also_takes_back_a_changed_executable_bit() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.initial();
+    let file = f.0.path().join("a.ts");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    f.run(Action::Discard {
+        paths: vec!["a.ts".into()],
+    });
+    assert!(f.git(&["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn discarding_brings_back_a_file_that_became_a_folder() {
+    let f = Fixture::new();
+    f.initial();
+    fs::remove_file(f.0.path().join("a.ts")).unwrap();
+    fs::create_dir_all(f.0.path().join("a.ts/deep")).unwrap();
+    f.write("a.ts/deep/new", b"my only copy\n");
+    f.run(Action::Discard {
+        paths: vec!["a.ts".into()],
+    });
+    assert_eq!(fs::read(f.0.path().join("a.ts")).unwrap(), b"base\n");
+    assert!(kept_anywhere(&f, "a.ts/deep/new", b"my only copy\n"));
+}
+
+#[test]
+fn discarding_a_staged_file_leaves_an_unnamed_file_alone() {
+    let f = Fixture::new();
+    f.initial();
+    fs::create_dir(f.0.path().join("d")).unwrap();
+    f.write("d/x", b"x\n");
+    f.git(&["add", "d/x"]);
+    fs::remove_dir_all(f.0.path().join("d")).unwrap();
+    f.write("d", b"mine\n");
+    f.run(Action::Discard {
+        paths: vec!["d/x".into()],
+    });
+    assert_eq!(fs::read(f.0.path().join("d")).unwrap(), b"mine\n");
+    assert_eq!(f.git(&["ls-files"]).trim(), "a.ts");
+}

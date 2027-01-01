@@ -435,7 +435,18 @@ pub fn execute_with_executable(
         .env("GIT_EDITOR", "true")
         .env("GIT_SEQUENCE_EDITOR", "true")
         .env("GIT_MERGE_AUTOEDIT", "no");
-    let record = process::run(command, cancel, &mut on_event)?;
+    // On Windows Git can only be killed. It leaves its lock behind then, which
+    // would block everything. Elsewhere it is asked to stop and cleans up.
+    #[cfg(windows)]
+    let (lock, watched) = (repo.git_dir.join("index.lock"), cancel.clone());
+    #[cfg(windows)]
+    let own = !lock.exists() && !matches!(action, Action::Push { .. } | Action::Fetch { .. });
+    let record = process::run(command, cancel, &mut on_event);
+    #[cfg(windows)]
+    if own && watched.is_cancelled() {
+        let _ = std::fs::remove_file(&lock);
+    }
+    let record = record?;
     let code = record.exit_code;
     git.commands.push(record);
     if code != 0 {

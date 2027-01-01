@@ -62,6 +62,51 @@ pub(super) fn destructive(action: &Action) -> bool {
     )
 }
 
+/// Git writes these paths. Untracked and ignored files that stand there, or
+/// where one of their folders has to be, would be lost without a word.
+fn in_the_way(
+    git: &mut Git,
+    written: &BTreeSet<String>,
+    paths: &mut BTreeSet<String>,
+) -> Result<()> {
+    let root = git.repo.root.clone();
+    let tracked = git.checked(&["ls-files", "--cached", "-z"], None)?;
+    let tracked: std::collections::HashSet<&[u8]> = fields(&tracked).into_iter().collect();
+    for path in written {
+        for parent in std::path::Path::new(path).ancestors().skip(1) {
+            if fs::symlink_metadata(root.join(parent)).is_ok_and(|meta| !meta.is_dir())
+                && let Some(parent) = parent.to_str()
+            {
+                paths.insert(parent.to_owned());
+            }
+        }
+        let Ok(meta) = fs::symlink_metadata(root.join(path)) else {
+            continue;
+        };
+        if !meta.is_dir() {
+            if !tracked.contains(path.as_bytes()) {
+                paths.insert(path.clone());
+            }
+            continue;
+        }
+        let data = git.checked(
+            &[
+                "--literal-pathspecs",
+                "ls-files",
+                "--others",
+                "-z",
+                "--",
+                path,
+            ],
+            None,
+        )?;
+        for name in fields(&data) {
+            paths.insert(std::str::from_utf8(name)?.into());
+        }
+    }
+    Ok(())
+}
+
 fn selected_paths(git: &mut Git, action: &Action) -> Result<Vec<String>> {
     let mut paths = BTreeSet::new();
     if let Action::Discard { paths: selected } = action {
@@ -102,7 +147,12 @@ fn selected_paths(git: &mut Git, action: &Action) -> Result<Vec<String>> {
         let data = crate::ui_git::status(git.repo.clone())?;
         for file in data["files"].as_array().context("invalid status")? {
             if file["untracked"] != true {
-                paths.insert(file["path"].as_str().context("invalid path")?.to_owned());
+                let path = file["path"].as_str().context("invalid path")?;
+                ensure!(
+                    !path.contains('\u{fffd}'),
+                    "a changed file has a name that cannot be shown here; use Git in the terminal for this"
+                );
+                paths.insert(path.to_owned());
             }
         }
         if matches!(
@@ -117,33 +167,39 @@ fn selected_paths(git: &mut Git, action: &Action) -> Result<Vec<String>> {
                 paths.insert(std::str::from_utf8(name)?.into());
             }
         }
-        if let Action::Reset {
+    }
+    let target = match action {
+        Action::Reset {
             target,
             mode: ResetMode::Hard,
-        } = action
-        {
-            let target = super::revision(git, target)?;
-            let changed =
-                git.checked(&["diff", "--name-only", "-z", "HEAD", &target, "--"], None)?;
-            for path in fields(&changed) {
-                let path = std::str::from_utf8(path)?;
-                let data = git.checked(
-                    &[
-                        "--literal-pathspecs",
-                        "ls-files",
-                        "--others",
-                        "-z",
-                        "--",
-                        path,
-                    ],
-                    None,
-                )?;
-                for name in fields(&data) {
-                    paths.insert(std::str::from_utf8(name)?.into());
-                }
-            }
+        } => Some(target.clone()),
+        Action::BranchSwitch { name } => Some(name.clone()),
+        Action::Merge { revision } | Action::CherryPick { revision } => Some(revision.clone()),
+        Action::Rebase { onto, .. } => Some(onto.clone()),
+        Action::Pull { remote, branch, .. } => Some(format!("refs/remotes/{remote}/{branch}")),
+        _ => None,
+    };
+    let mut written = paths.clone();
+    if let Some(target) = target
+        && git.head()?.is_some()
+        && let Ok(target) = super::revision(git, &target)
+    {
+        let changed = git.checked(&["diff", "--name-only", "-z", "HEAD", &target, "--"], None)?;
+        for path in fields(&changed) {
+            written.insert(std::str::from_utf8(path)?.to_owned());
         }
     }
+    if matches!(
+        action,
+        Action::StashCreate { .. }
+            | Action::Reset {
+                mode: ResetMode::Mixed | ResetMode::Soft,
+                ..
+            }
+    ) {
+        return Ok(paths.into_iter().collect());
+    }
+    in_the_way(git, &written, &mut paths)?;
     Ok(paths.into_iter().collect())
 }
 fn digest_file(path: &std::path::Path, hasher: &mut blake3::Hasher) -> Result<()> {
@@ -500,7 +556,8 @@ pub fn preview(repo: Repo, action: Action) -> Result<Plan> {
                 mode: ResetMode::Mixed,
                 ..
             } => &["staged"],
-            _ => &["working", "staged"],
+            // The working contents come last: `undo` takes the newest copy.
+            _ => &["staged", "working"],
         };
         for path in &paths {
             git.path(path)?;
@@ -514,6 +571,11 @@ pub fn preview(repo: Repo, action: Action) -> Result<Plan> {
                     .into(),
             });
             for &source in sources {
+                if source == "staged"
+                    && matches!(snapshot(&mut git, path, source), Ok((_, true, _)))
+                {
+                    continue; // Nothing is staged, so there is nothing to keep.
+                }
                 let reason =
                     if denied.is_match(path) || path.split('/').any(|part| denied.is_match(part)) {
                         Some("secret denylist: content will not enter loop storage".to_owned())
@@ -651,47 +713,125 @@ pub(super) fn discard(repo: &Repo, paths: &[String]) -> Result<Vec<crate::commit
             paths: paths.to_vec(),
         },
     )?;
+    let asked = |path: &str| {
+        paths.iter().any(|asked| {
+            let asked = asked.trim_end_matches('/');
+            asked.is_empty()
+                || asked == "."
+                || path == asked
+                || path
+                    .strip_prefix(asked)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    };
+    let mut removed = Vec::new();
+    let mut restored = Vec::new();
     for path in expanded {
-        let target = head.as_ref().map(|head| format!("{head}:{path}"));
-        let exists = if let Some(target) = &target {
-            git.run(&["cat-file", "-e", target], None)?.status.success()
-        } else {
-            false
+        let kind = match &head {
+            Some(head) => {
+                let found = git.run(&["cat-file", "-t", &format!("{head}:{path}")], None)?;
+                text(&found.stdout).trim().to_owned()
+            }
+            None => String::new(),
         };
+        match kind.as_str() {
+            // A file stands where the last commit has a folder. It goes when
+            // something from that folder comes back.
+            "tree" => removed.push((path, true)),
+            "" if asked(&path) => removed.push((path, false)),
+            "" => {}
+            _ => restored.push(path),
+        }
+    }
+    let inside = |path: &str, folder: &str| {
+        path.strip_prefix(folder)
+            .is_some_and(|rest| rest.starts_with('/'))
+    };
+    removed.retain(|(path, folder)| {
+        !folder || asked(path) || restored.iter().any(|back| inside(back, path))
+    });
+    // First make room, then bring back.
+    let steps = removed
+        .into_iter()
+        .map(|(path, _)| (path, false))
+        .chain(restored.into_iter().map(|path| (path, true)));
+    for (path, exists) in steps {
         if exists {
+            remove_empty_folders(&repo.root.join(&path));
             let version = store.head_version(&path)?;
-            store.apply_rewinds(&[crate::history::RewindPlan {
-                path: path.clone(),
-                version,
-            }])?;
-            git.checked(
-                &[
-                    "--literal-pathspecs",
-                    "restore",
-                    "--staged",
-                    "--source=HEAD",
-                    "--",
-                    &path,
-                ],
-                None,
-            )?;
+            // The dialog said that no copy of such a file can be kept.
+            let limit = store.config.size_limit_bytes;
+            let text_only = |bytes: &[u8]| {
+                bytes.len() as u64 <= limit && !bytes.iter().take(8192).any(|b| *b == 0)
+            };
+            let kept = snapshot(&mut git, &path, "working")
+                .is_ok_and(|(bytes, _, _)| text_only(&bytes))
+                && store
+                    .version_bytes(&path, &version)
+                    .is_ok_and(|bytes| text_only(&bytes));
+            let mut args = vec!["--literal-pathspecs", "restore", "--staged"];
+            if kept || store.denied(&path) {
+                store.apply_rewinds(&[crate::history::RewindPlan {
+                    path: path.clone(),
+                    version,
+                }])?;
+            } else {
+                args.push("--worktree");
+            }
+            args.extend(["--source=HEAD", "--", &path]);
+            git.checked(&args, None)?;
+            #[cfg(unix)]
+            restore_executable_bit(&mut git, &path)?;
         } else {
             write_result(&mut store, &path, None)?;
-            git.checked(
-                &[
-                    "--literal-pathspecs",
-                    "rm",
-                    "--cached",
-                    "-f",
-                    "--ignore-unmatch",
-                    "--",
-                    &path,
-                ],
-                None,
-            )?;
+            git.checked(&["update-index", "--force-remove", "--", &path], None)?;
         }
     }
     Ok(git.commands)
+}
+/// Takes away a folder that holds nothing but empty folders. Files stop it.
+fn remove_empty_folders(folder: &std::path::Path) {
+    if !fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    if let Ok(entries) = fs::read_dir(folder) {
+        for entry in entries.flatten() {
+            remove_empty_folders(&entry.path());
+        }
+    }
+    let _ = fs::remove_dir(folder);
+}
+/// Going back keeps a file's permissions. Discarding also undoes a changed
+/// executable bit, the only permission that Git knows.
+#[cfg(unix)]
+fn restore_executable_bit(git: &mut Git, path: &str) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let entry = git.checked(
+        &[
+            "--literal-pathspecs",
+            "ls-files",
+            "--stage",
+            "-z",
+            "--",
+            path,
+        ],
+        None,
+    )?;
+    let target = git.repo.root.join(path);
+    let Ok(meta) = fs::symlink_metadata(&target) else {
+        return Ok(());
+    };
+    let wanted = entry.starts_with(b"100755");
+    let mode = meta.permissions().mode();
+    if meta.is_file() && (wanted || entry.starts_with(b"100644")) && (mode & 0o100 != 0) != wanted {
+        let mode = if wanted {
+            mode | (mode & 0o444) >> 2
+        } else {
+            mode & !0o111
+        };
+        fs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
 }
 pub(super) fn write_result(store: &mut LoopStore, path: &str, bytes: Option<&[u8]>) -> Result<()> {
     let target = store.repo.root.join(path);
@@ -712,7 +852,7 @@ pub(super) fn write_result(store: &mut LoopStore, path: &str, bytes: Option<&[u8
         }
     }
     let hash = blake3::hash(bytes.unwrap_or_default()).to_hex().to_string();
-    store.writing_marker(path, &hash, bytes.is_none())?;
+    let _ = store.writing_marker(path, &hash, bytes.is_none(), None)?;
     if let Some(bytes) = bytes {
         crate::blob::atomic_write(&target, bytes)?;
         let metadata = store
@@ -726,7 +866,12 @@ pub(super) fn write_result(store: &mut LoopStore, path: &str, bytes: Option<&[u8
                 #[cfg(unix)]
                 fs::File::open(target.parent().context("missing parent")?)?.sync_all()?;
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            // Also when a file stands where its folder was.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
             Err(error) => return Err(error.into()),
         };
         store.index.execute(

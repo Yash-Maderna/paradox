@@ -7,6 +7,7 @@ pub mod git_safety;
 pub mod history;
 pub mod message;
 pub mod migration;
+mod moved;
 pub mod pending;
 pub mod repo;
 pub mod setup;

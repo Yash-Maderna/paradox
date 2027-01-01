@@ -3,7 +3,7 @@
 use crate::{
     history::Version,
     repo::Repo,
-    store::{LoopStore, now, stamp},
+    store::{LoopStore, stamp},
     ui_git::ActionError,
 };
 use anyhow::{Context, Result, ensure};
@@ -16,7 +16,7 @@ use std::{io::Read, time::Duration};
 const FILE_LIMIT: usize = 500;
 const VERSION_LIMIT: usize = 200;
 /// A save hook or the watcher needs a moment before a change counts as missed.
-const GRACE_MS: i64 = 15_000;
+const GRACE_MS: u128 = 15_000;
 
 fn open(repo: Repo) -> Result<LoopStore> {
     LoopStore::try_open(repo.refreshed_head()?, Duration::from_millis(1500))?.ok_or_else(|| {
@@ -64,9 +64,11 @@ fn missed(store: &LoopStore) -> Result<usize> {
             continue;
         };
         let state = stamp(&meta)?;
-        if meta.len() > store.config.size_limit_bytes
-            || now()?.saturating_sub(state.0 / 1_000_000) < GRACE_MS
-        {
+        let settled = meta
+            .modified()?
+            .elapsed()
+            .is_ok_and(|age| age.as_millis() >= GRACE_MS);
+        if meta.len() > store.config.size_limit_bytes || !settled {
             continue;
         }
         let known: Option<(i64, i64, String)> = store
@@ -120,7 +122,7 @@ pub fn overview(repo: Repo) -> Result<Value> {
             "files": [], "commands": []
         }));
     }
-    let watching = crate::watch::status(&repo)?.is_some();
+    let watching = crate::watch::status(&repo)?.is_some_and(|state| state.covers(&repo));
     let store = open(repo)?;
     let installed = store
         .repo
@@ -308,7 +310,14 @@ pub fn protect(repo: Repo, executable: &std::path::Path) -> Result<Value> {
         let mut store = LoopStore::open(repo.clone())?;
         store.capture(&[])?;
     }
-    if crate::watch::status(&repo)?.is_none() {
+    let session = crate::watch::status(&repo)?;
+    if let Some(other) = session.as_ref().filter(|state| !state.covers(&repo)) {
+        anyhow::bail!(
+            "Paradox is already watching another worktree of this repository: {}. Stop it there first",
+            other.root.display()
+        );
+    }
+    if session.is_none() {
         let mut command = std::process::Command::new(executable);
         command
             .arg("-C")

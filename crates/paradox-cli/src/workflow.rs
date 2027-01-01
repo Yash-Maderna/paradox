@@ -4,16 +4,25 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::path::PathBuf;
 
+/// A busy store must not keep somebody's commit waiting for long.
+fn open_soon(repo: Repo) -> Result<LoopStore> {
+    LoopStore::try_open(repo, std::time::Duration::from_secs(3))?
+        .context("another Paradox command is busy")
+}
 fn capture(repo: Repo) {
     let log = repo.store.clone();
-    if let Err(error) = LoopStore::open(repo).and_then(|mut s| s.capture(&[]).map(|_| ())) {
+    if let Err(error) = open_soon(repo).and_then(|mut s| s.capture(&[]).map(|_| ())) {
         paradox_core::store::log_at(&log, &format!("fallback scan: {error:#}"));
     }
 }
 fn purge(globals: &[OsString]) {
     if let Ok(repo) = Repo::discover(globals) {
         let log = repo.store.clone();
-        if let Err(error) = LoopStore::open(repo).and_then(|mut s| s.purge().map(|_| ())) {
+        // After `git commit -- file`, Git puts the note back into the index.
+        if let Err(error) = paradox_core::commit::strip_committed(&repo) {
+            paradox_core::store::log_at(&log, &format!("post-commit index: {error:#}"));
+        }
+        if let Err(error) = open_soon(repo).and_then(|mut s| s.purge().map(|_| ())) {
             paradox_core::store::log_at(&log, &format!("post-commit purge: {error:#}"));
         }
     }
@@ -25,7 +34,23 @@ pub fn hook(event: &str, globals: &[OsString]) -> Result<()> {
             let repo = Repo::discover(globals)?;
             capture(repo.clone());
             // Failure must stop this commit rather than leak a message marker.
-            paradox_core::commit::strip_staged(&repo)?;
+            let files = paradox_core::commit::strip_staged_files(&repo)?;
+            if !files.is_empty() {
+                ensure!(
+                    !paradox_core::commit::only_notes_were_staged(&repo)?,
+                    "nothing to commit, only private notes changed. To amend a commit, use `git commit --amend` without -a"
+                );
+                let more = files.len().saturating_sub(5);
+                let more = if more > 0 {
+                    format!(" and {more} more")
+                } else {
+                    String::new()
+                };
+                eprintln!(
+                    "paradox: left your private note out of the commit: {}{more}",
+                    files[..files.len().min(5)].join(", ")
+                );
+            }
         }
         "post-commit" => purge(globals),
         "claude" => {
@@ -48,8 +73,13 @@ pub fn hook(event: &str, globals: &[OsString]) -> Result<()> {
             files.sort();
             files.dedup();
             if !files.is_empty() {
-                let mut store = LoopStore::open(Repo::discover(globals)?)?;
-                store.capture(&files)?;
+                let repo = Repo::discover(globals)?;
+                match LoopStore::try_open(repo.clone(), std::time::Duration::from_secs(1))? {
+                    Some(mut store) => {
+                        store.capture(&files)?;
+                    }
+                    None => paradox_core::pending::enqueue(&repo, &files)?,
+                }
             }
         }
         _ => anyhow::bail!("unknown internal hook event"),
@@ -135,7 +165,10 @@ pub fn init(args: &[OsString], index: usize) -> Result<i32> {
     }
     let repo = Repo::discover(&globals)?;
     if uninstall {
-        paradox_core::setup::uninstall(repo)?;
+        if !paradox_core::setup::uninstall(repo)? {
+            println!("Paradox was only partly removed; see the notes above. Loops retained.");
+            return Ok(1);
+        }
         println!("Paradox hooks and owned editor/AI entries removed; loops retained.");
     } else {
         paradox_core::setup::install(repo, &std::env::current_exe()?)?;

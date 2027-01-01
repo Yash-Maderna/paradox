@@ -319,3 +319,31 @@ fn a_moved_program_does_not_block_git_commit_but_still_keeps_message_lines_out()
     ok(commit(true, "//> private note\nbody\n"));
     assert_eq!(committed(), "body\n");
 }
+
+#[test]
+fn saving_a_named_file_says_so_when_there_is_no_copy() {
+    let root = fixture();
+    let root = root.path();
+    fs::write(root.join("new.ts"), "draft\n").unwrap();
+    fs::write(root.join("picture.dat"), b"a\0b").unwrap();
+    fs::write(root.join(".env"), "KEY=1\n").unwrap();
+    git(root, &["add", "-f", "picture.dat", ".env"]);
+    for (file, reason) in [
+        ("new.ts", "paradox track new.ts"),
+        ("picture.dat", "not a text file"),
+        (".env", "passwords or keys"),
+        ("nowhere.ts", "no such file"),
+    ] {
+        let output = px(root, &["loop", file]);
+        // Editors call this too, so it never fails them.
+        assert!(output.status.success());
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            text.contains("was not saved") && text.contains(reason),
+            "{text}"
+        );
+    }
+    ok(px(root, &["track", "new.ts"]));
+    let output = px(root, &["loop", "new.ts"]);
+    assert!(output.stderr.is_empty(), "{output:?}");
+}

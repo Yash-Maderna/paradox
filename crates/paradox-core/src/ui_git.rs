@@ -131,7 +131,7 @@ pub fn status(repo: Repo) -> Result<Value> {
     while let Some(entry) = fields.get(index) {
         index += 1;
         if entry.starts_with(b"? ") {
-            files.push(json!({"path": std::str::from_utf8(&entry[2..])?, "old_path": null, "index_status": "?", "worktree_status": "?", "untracked": true}));
+            files.push(json!({"path": text(&entry[2..]), "old_path": null, "index_status": "?", "worktree_status": "?", "untracked": true}));
             continue;
         }
         let count = match entry.first() {
@@ -148,11 +148,11 @@ pub fn status(repo: Repo) -> Result<Value> {
         let old = if entry[0] == b'2' {
             let old = fields.get(index).context("missing rename source")?;
             index += 1;
-            Some(std::str::from_utf8(old)?)
+            Some(text(old))
         } else {
             None
         };
-        files.push(json!({"path": std::str::from_utf8(parts[count-1])?, "old_path": old,
+        files.push(json!({"path": text(parts[count-1]), "old_path": old,
             "index_status": text(&parts[1][..1]), "worktree_status": text(&parts[1][1..]), "untracked": false}));
     }
     let head = git.head()?;
@@ -484,6 +484,8 @@ fn diff_inner(git: &mut Git, path: &str, view: &str, commit: Option<&str>) -> Re
             git.checked(
                 &[
                     "--literal-pathspecs",
+                    "-c",
+                    "diff.suppressBlankEmpty=false",
                     "diff",
                     "--cached",
                     "--no-ext-diff",
@@ -509,6 +511,8 @@ fn diff_inner(git: &mut Git, path: &str, view: &str, commit: Option<&str>) -> Re
             git.checked(
                 &[
                     "--literal-pathspecs",
+                    "-c",
+                    "diff.suppressBlankEmpty=false",
                     "diff",
                     "--no-ext-diff",
                     "--no-textconv",
@@ -525,6 +529,8 @@ fn diff_inner(git: &mut Git, path: &str, view: &str, commit: Option<&str>) -> Re
         } else if new.1 {
             let output = git.run(
                 &[
+                    "-c",
+                    "diff.suppressBlankEmpty=false",
                     "diff",
                     "--no-index",
                     "--no-ext-diff",
@@ -627,30 +633,50 @@ fn selected_patch(
     let mut valid = std::collections::HashSet::new();
     let mut patch = diff.prefix.clone();
     let mut delta: isize = 0;
+    let no_newline = |line: Option<&String>| line.is_some_and(|line| line.starts_with('\\'));
     for (index, hunk) in diff.hunks.iter().enumerate() {
         let all = hunk_ids.is_some_and(|ids| ids.contains(&format!("h{index}")));
         if all {
             valid.insert(format!("h{index}"));
         }
-        let mut body = String::new();
+        let mut body: Vec<String> = Vec::new();
         let mut old_count = 0;
         let mut new_count = 0;
         let mut changed = false;
         let mut preceding_kept = false;
+        let chosen = |number: usize| {
+            all || line_ids.is_some_and(|ids| ids.contains(&format!("h{index}:l{number}")))
+        };
+        // Taking back a removed line that follows the last one: the last line
+        // then needs its line break again, although it was not chosen itself.
+        let last_line = hunk.lines.iter().enumerate().position(|(number, line)| {
+            line.starts_with('+') && no_newline(hunk.lines.get(number + 1)) && !chosen(number)
+        });
+        let same_line = last_line.and_then(|last| {
+            let twin = hunk.lines.iter().position(|line| {
+                line.starts_with('-') && line[1..].trim_end() == hunk.lines[last][1..].trim_end()
+            })?;
+            let more = hunk.lines.iter().enumerate().skip(twin + 1);
+            (reverse
+                && !chosen(twin)
+                && more
+                    .into_iter()
+                    .any(|(number, line)| line.starts_with('-') && chosen(number)))
+            .then_some([twin, last])
+        });
         for (number, line) in hunk.lines.iter().enumerate() {
             let id = format!("h{index}:l{number}");
-            let selected = all || line_ids.is_some_and(|ids| ids.contains(&id));
+            let selected = chosen(number) || same_line.is_some_and(|pair| pair.contains(&number));
             match line.as_bytes().first() {
                 Some(b'+') => {
                     preceding_kept = selected || reverse;
                     if selected {
                         valid.insert(id);
-                        body.push_str(line);
+                        body.push(line.clone());
                         new_count += 1;
                         changed = true;
                     } else if reverse {
-                        body.push(' ');
-                        body.push_str(&line[1..]);
+                        body.push(format!(" {}", &line[1..]));
                         old_count += 1;
                         new_count += 1;
                     }
@@ -659,26 +685,44 @@ fn selected_patch(
                     preceding_kept = selected || !reverse;
                     if selected {
                         valid.insert(id);
-                        body.push_str(line);
+                        body.push(line.clone());
                         old_count += 1;
                         changed = true;
                     } else if !reverse {
-                        body.push(' ');
-                        body.push_str(&line[1..]);
+                        body.push(format!(" {}", &line[1..]));
                         old_count += 1;
                         new_count += 1;
                     }
                 }
                 Some(b' ') => {
                     preceding_kept = true;
-                    body.push_str(line);
+                    body.push(line.clone());
                     old_count += 1;
                     new_count += 1;
                 }
-                Some(b'\\') if preceding_kept => body.push_str(line),
+                Some(b'\\') if preceding_kept => body.push(line.clone()),
                 _ => {}
             }
         }
+        // A last line without a line break gets one when something follows it.
+        let mut at = 0;
+        while at + 1 < body.len() {
+            let follows = body[at + 2..].iter().any(|line| {
+                !line.starts_with('\\')
+                    && !line.starts_with(if body[at].starts_with('-') { '+' } else { '-' })
+            });
+            if no_newline(body.get(at + 1)) && at + 2 < body.len() && follows {
+                let line = body[at].clone();
+                if let Some(text) = line.strip_prefix(' ') {
+                    body[at] = format!("-{text}");
+                    body.insert(at + 2, format!("+{text}"));
+                } else {
+                    body.remove(at + 1);
+                }
+            }
+            at += 1;
+        }
+        let body = body.concat();
         if !changed {
             continue;
         }
@@ -752,6 +796,18 @@ fn selected_patch(
     Ok(patch)
 }
 
+/// "Stage all" must not take a password file along. Naming that file works.
+fn refuse_secrets(git: &Git, paths: &[String]) -> Result<()> {
+    let mut secrets = crate::commit::new_secrets(&git.repo, paths)?;
+    secrets.retain(|secret| !paths.contains(secret));
+    ensure!(
+        secrets.is_empty(),
+        "Nothing was staged: these new files look like they hold passwords or keys: {}. Add them to .gitignore, or stage them one by one.",
+        secrets.join(", ")
+    );
+    Ok(())
+}
+
 pub fn stage(repo: Repo, request: StageRequest, reverse: bool) -> Result<Value> {
     let mut git = Git::new(repo);
     match request {
@@ -761,6 +817,9 @@ pub fn stage(repo: Repo, request: StageRequest, reverse: bool) -> Result<Value> 
                 .iter()
                 .map(|path| git.path(path))
                 .collect::<Result<_>>()?;
+            if !reverse {
+                refuse_secrets(&git, &paths)?;
+            }
             let head = git.head()?;
             let mut args = if reverse && head.is_some() {
                 vec![
@@ -795,6 +854,7 @@ pub fn stage(repo: Repo, request: StageRequest, reverse: bool) -> Result<Value> 
                     )?;
                 }
             } else {
+                refuse_secrets(&git, &[])?;
                 git.checked(&["add", "-A"], None)?;
             }
         }

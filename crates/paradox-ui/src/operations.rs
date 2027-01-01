@@ -155,10 +155,17 @@ impl Operations {
         let mut value = serde_json::to_value(&plan)?;
         let mut plans = self.plans.lock().unwrap_or_else(|error| error.into_inner());
         plans.retain(|_, plan| plan.created.elapsed() < Duration::from_secs(600));
-        ensure!(
-            plans.len() < 32,
-            "Too many pending confirmations; refresh and try again shortly"
-        );
+        // Cancelled questions stay behind; the oldest makes room.
+        while plans.len() >= 32 {
+            let Some(oldest) = plans
+                .iter()
+                .min_by_key(|(_, plan)| plan.created)
+                .map(|(token, _)| token.clone())
+            else {
+                break;
+            };
+            plans.remove(&oldest);
+        }
         plans.insert(
             token.clone(),
             Confirmation {

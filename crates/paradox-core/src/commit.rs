@@ -51,6 +51,29 @@ fn commit_command(mut command: std::process::Command, capture: bool) -> Result<C
     }
 }
 
+/// New files with secret-looking names, in the whole project or some folders.
+pub(crate) fn new_secrets(repo: &Repo, inside: &[String]) -> Result<Vec<String>> {
+    let mut args = vec![
+        "--literal-pathspecs",
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+    ];
+    args.extend(inside.iter().map(String::as_str));
+    let output = repo.git(&args)?;
+    let untracked = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect();
+    crate::config::Config::load(&repo.store)
+        .unwrap_or_default()
+        .secret_looking(untracked)
+}
+
 /// Automatic staging must not publish a new password or key file by surprise.
 /// A file the user staged on purpose is no longer untracked and passes.
 fn refuse_new_secrets(
@@ -58,15 +81,7 @@ fn refuse_new_secrets(
     paths: &[std::ffi::OsString],
     options: &[std::ffi::OsString],
 ) -> Result<()> {
-    let output = repo.git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
-    let untracked = output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty())
-        .map(|path| String::from_utf8_lossy(path).into_owned())
-        .collect();
-    let config = crate::config::Config::load(&repo.store).unwrap_or_default();
-    let mut secrets = config.secret_looking(untracked)?;
+    let mut secrets = new_secrets(repo, &[])?;
     if secrets.is_empty() {
         return Ok(());
     }
@@ -80,12 +95,120 @@ fn refuse_new_secrets(
     }
     let output = crate::git::command(&preview).output()?;
     let added = String::from_utf8_lossy(&output.stdout);
-    secrets.retain(|path| added.lines().any(|line| line == format!("add '{path}'")));
+    // A name can hold a line break, so do not compare line by line.
+    let added = format!("\n{added}");
+    secrets.retain(|path| added.contains(&format!("\nadd '{path}'\n")));
     anyhow::ensure!(
         secrets.is_empty(),
         "nothing was committed: these new files look like they hold passwords or keys:\n  {}\nTo keep them out, add them to .gitignore. To commit one anyway, run `git add <file>` first.",
         secrets.join("\n  ")
     );
+    Ok(())
+}
+
+/// Git's own `commit -a` leaves the staged selection alone when no commit is
+/// made. Automatic staging happens earlier here, so it has to be taken back.
+struct StagedSelection {
+    path: PathBuf,
+    before: Option<Vec<u8>>,
+}
+impl StagedSelection {
+    fn remember(repo: &Repo) -> Result<Self> {
+        let path = index_path(repo)?;
+        let before = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Self { path, before })
+    }
+
+    fn restore(&self) -> Result<()> {
+        if fs::read(&self.path).ok() == self.before {
+            return Ok(());
+        }
+        let lock_path = PathBuf::from(format!("{}.lock", self.path.display()));
+        let mut lock = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+            .context("Git is busy, so the earlier staged selection was not put back")?;
+        let result = (|| -> Result<()> {
+            match &self.before {
+                Some(bytes) => {
+                    if let Ok(meta) = fs::metadata(&self.path) {
+                        lock.set_permissions(meta.permissions())?;
+                    }
+                    lock.write_all(bytes)?;
+                    lock.sync_all()?;
+                    drop(lock);
+                    fs::rename(&lock_path, &self.path)?;
+                }
+                None => {
+                    drop(lock);
+                    fs::remove_file(&self.path)?;
+                    fs::remove_file(&lock_path)?;
+                }
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&lock_path);
+        }
+        result
+    }
+}
+
+/// Options before `--`, with short ones taken apart: `-pm x` gives p and m.
+fn has_option(args: &[std::ffi::OsString], short: Option<char>, long: &[&str]) -> bool {
+    let mut value = false;
+    for arg in args {
+        let text = arg.to_string_lossy();
+        if std::mem::take(&mut value) {
+            continue;
+        }
+        if text == "--" {
+            break;
+        }
+        if text.starts_with("--") {
+            let name = text.split('=').next().unwrap_or_default();
+            if long.contains(&name) {
+                return true;
+            }
+            value = matches!(
+                text.as_ref(),
+                "--message" | "--file" | "--author" | "--date" | "--template" | "--trailer"
+            );
+        } else if let Some(flags) = text.strip_prefix('-') {
+            for (at, flag) in flags.char_indices() {
+                if Some(flag) == short {
+                    return true;
+                }
+                if matches!(flag, 'm' | 'F' | 'C' | 'c' | 't' | 'S' | 'u') {
+                    value = !matches!(flag, 'S' | 'u') && at + 1 == flags.len();
+                    break;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Automatic staging would mark a conflict as solved with its markers inside.
+fn refuse_open_conflicts(repo: &Repo) -> Result<()> {
+    let output = repo.git(&["diff", "--name-only", "--diff-filter=U", "-z"])?;
+    for name in output.stdout.split(|byte| *byte == 0) {
+        if name.is_empty() {
+            continue;
+        }
+        let name = String::from_utf8_lossy(name);
+        let bytes = fs::read(repo.root.join(name.as_ref())).unwrap_or_default();
+        let has = |marker: &[u8]| bytes.split(|b| *b == b'\n').any(|l| l.starts_with(marker));
+        ensure!(
+            !(has(b"<<<<<<< ") && has(b">>>>>>> ")),
+            "nothing was committed: {name} still has unsolved conflict lines (<<<<<<< and >>>>>>>)"
+        );
+    }
     Ok(())
 }
 
@@ -102,14 +225,38 @@ pub fn execute_commit(
     use std::ffi::OsString;
     let mut commands = Vec::new();
     let log = repo.store.clone();
-    if let Err(error) =
-        LoopStore::open(repo.clone()).and_then(|mut store| store.capture(&[]).map(|_| ()))
+    if let Err(error) = LoopStore::try_open(repo.clone(), std::time::Duration::from_secs(5))
+        .and_then(|store| store.context("another Paradox command is busy"))
+        .and_then(|mut store| store.capture(&[]).map(|_| ()))
     {
         crate::store::log_at(&log, &format!("fallback scan: {error:#}"));
     }
     let existing_index = matches!(stage, StagePolicy::ExistingIndex);
-    if let StagePolicy::Auto { paths, options } = stage {
+    let may_be_empty = has_option(&args, None, &["--amend", "--allow-empty"]);
+    let preview = has_option(
+        &args,
+        None,
+        &[
+            "--dr",
+            "--dry",
+            "--dry-",
+            "--dry-r",
+            "--dry-ru",
+            "--dry-run",
+            "--short",
+            "--porcelain",
+            "--long",
+        ],
+    );
+    // With -p and --interactive the person picks the changes themselves.
+    let picking = has_option(&args, Some('p'), &["--patch", "--interactive"]);
+    let mut selection = None;
+    if let StagePolicy::Auto { paths, options } = stage
+        && !picking
+    {
+        refuse_open_conflicts(&repo)?;
         refuse_new_secrets(&repo, &paths, &options)?;
+        let staged = selection.insert(StagedSelection::remember(&repo)?);
         let mut add = repo.globals.clone();
         add.extend([OsString::from("add"), OsString::from("-A")]);
         add.extend(options);
@@ -121,12 +268,13 @@ pub fn execute_commit(
         let code = record.exit_code;
         commands.push(record);
         if code != 0 {
+            staged.restore()?;
             return Ok(CommitOutcome { code, commands });
         }
     }
     let temporary = mandatory_hooks(&repo, executable, no_verify)?;
     let hook_option = format!("core.hooksPath={}", temporary.path().display());
-    let command = if existing_index {
+    let mut command = if existing_index {
         let mut command = repo.command(&["-c", &hook_option, "commit"]);
         command.args(args);
         command
@@ -140,16 +288,59 @@ pub fn execute_commit(
         all.extend(args);
         crate::git::command(&all)
     };
-    let record = commit_command(command, capture_output)?;
+    if may_be_empty {
+        command.env(MAY_BE_EMPTY, "1");
+    }
+    let record = commit_command(command, capture_output);
+    if (preview || !record.as_ref().is_ok_and(|record| record.exit_code == 0))
+        && let Some(selection) = &selection
+    {
+        selection.restore()?;
+    }
+    let record = record?;
     let code = record.exit_code;
     commands.push(record);
     if code == 0
+        && !preview
         && let Ok(updated) = Repo::discover(&repo.globals)
-        && let Err(error) = LoopStore::open(updated).and_then(|mut store| store.purge().map(|_| ()))
+        && let Err(error) = LoopStore::try_open(updated, std::time::Duration::from_secs(3))
+            .and_then(|store| store.context("another Paradox command is busy"))
+            .and_then(|mut store| store.purge().map(|_| ()))
     {
         crate::store::log_at(&log, &format!("post-commit purge: {error:#}"));
     }
     Ok(CommitOutcome { code, commands })
+}
+
+const MAY_BE_EMPTY: &str = "PARADOX_MAY_BE_EMPTY";
+
+/// Git decides that there is something to commit before the notes are taken
+/// out. When notes were all there was, an empty commit would be left over.
+pub fn only_notes_were_staged(repo: &Repo) -> Result<bool> {
+    let busy = [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+    ];
+    if std::env::var_os(MAY_BE_EMPTY).is_some()
+        || repo.head.is_empty()
+        || busy.iter().any(|name| repo.git_dir.join(name).exists())
+    {
+        return Ok(false);
+    }
+    let status = repo
+        .background(&[
+            "diff",
+            "--cached",
+            "--quiet",
+            "--no-ext-diff",
+            "--ignore-submodules=none",
+            "HEAD",
+        ])
+        .status()?;
+    Ok(status.success())
 }
 
 /// Keep the returned directory alive until Git and its sequencer children exit.
@@ -267,8 +458,8 @@ pub fn staged_marker_paths(repo: &Repo) -> Result<Vec<String>> {
         if !matches!(fields[1], "100644" | "100755") {
             continue;
         }
-        let name =
-            std::str::from_utf8(name).context("staged paths must be UTF-8 for marker stripping")?;
+        let name = String::from_utf8_lossy(name);
+        let name = name.as_ref();
         if Path::new(name)
             .extension()
             .and_then(|value| value.to_str())
@@ -411,6 +602,21 @@ fn stripped_blob(repo: &Repo, path: &Path, oid: &str) -> Result<Option<String>> 
 
 /// Native Git lock convention plus an alternate index makes stripping all-or-nothing.
 pub fn strip_staged(repo: &Repo) -> Result<usize> {
+    Ok(strip_staged_files(repo)?.len())
+}
+
+/// The names of the files a note was taken out of.
+pub fn strip_staged_files(repo: &Repo) -> Result<Vec<String>> {
+    strip_index(repo, false)
+}
+
+/// After a commit of chosen files Git stages them as they are on disk, with
+/// their notes. Files that were not part of the commit keep what was staged.
+pub fn strip_committed(repo: &Repo) -> Result<usize> {
+    Ok(strip_index(repo, true)?.len())
+}
+
+fn strip_index(repo: &Repo, committed_only: bool) -> Result<Vec<String>> {
     let path = index_path(repo)?;
     crate::blob::reject_link(&path)?;
     let lock_path = PathBuf::from(format!("{}.lock", path.display()));
@@ -419,7 +625,7 @@ pub fn strip_staged(repo: &Repo) -> Result<usize> {
         .create_new(true)
         .open(&lock_path)
         .context("Git index is locked; retry after the other Git operation finishes")?;
-    let result = (|| -> Result<usize> {
+    let result = (|| -> Result<Vec<String>> {
         let parent = path.parent().context("missing index parent")?;
         let mut temporary = tempfile::Builder::new()
             .prefix("paradox-index-")
@@ -452,7 +658,7 @@ pub fn strip_staged(repo: &Repo) -> Result<usize> {
         ensure!(output.status.success(), "could not read staged changes");
         let mut records = output.stdout.split(|b| *b == 0);
         let mut updates = Vec::new();
-        let mut count = 0;
+        let mut names = Vec::new();
         while let Some(header) = records.next() {
             if header.is_empty() {
                 continue;
@@ -465,15 +671,20 @@ pub fn strip_staged(repo: &Repo) -> Result<usize> {
             if !matches!(fields[1], "100644" | "100755") {
                 continue;
             }
-            let name = std::str::from_utf8(name)
-                .context("staged paths must be UTF-8 for marker stripping")?;
-            if let Some(oid) = stripped_blob(repo, Path::new(name), fields[3])? {
-                updates.extend_from_slice(format!("{} {oid}\t{name}\0", fields[1]).as_bytes());
-                count += 1;
+            // Git file names are bytes; only the ending matters for the note.
+            let shown = String::from_utf8_lossy(name).into_owned();
+            if let Some(oid) = stripped_blob(repo, Path::new(&shown), fields[3])? {
+                if committed_only && oid != fields[2] {
+                    continue;
+                }
+                updates.extend_from_slice(format!("{} {oid}\t", fields[1]).as_bytes());
+                updates.extend_from_slice(name);
+                updates.push(0);
+                names.push(shown);
             }
         }
-        if count == 0 {
-            return Ok(0);
+        if names.is_empty() {
+            return Ok(names);
         }
         let mut update = repo
             .command(&["update-index", "-z", "--index-info"])
@@ -510,7 +721,7 @@ pub fn strip_staged(repo: &Repo) -> Result<usize> {
             .map_err(|e| e.error)?;
         #[cfg(unix)]
         fs::File::open(parent)?.sync_all()?;
-        Ok(count)
+        Ok(names)
     })();
     // Keep our lock pathname occupied through replacement and directory fsync.
     // Cleanup cannot unlink a lock acquired by a following Git operation.
