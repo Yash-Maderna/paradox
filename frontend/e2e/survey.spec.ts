@@ -73,6 +73,11 @@ test('survey', async ({ browser }) => {
     await tour(page, `${tag}-${theme}`, w === 1280)
   }
   await page.setViewportSize({ width: 1280, height: 800 })
+  // proposals for the owner
+  await go(page, /Changes/); await page.locator('.file-name').filter({ hasText: 'cart.ts' }).first().click(); await page.waitForTimeout(1200); await look(page, 'idea-changes-now')
+  let style = await page.addStyleTag({ content: '.commit-form{position:sticky;bottom:0;background:var(--bg);border-top:1px solid var(--line);padding-top:16px} .commit-form textarea{min-height:52px;height:52px}' }); await look(page, 'idea-changes-after'); await style.evaluate(e => (e as HTMLElement).remove())
+  await go(page, /Go back/); await page.waitForTimeout(1200); await look(page, 'idea-text-now')
+  style = await page.addStyleTag({ content: 'html{zoom:1.15} .workspace{height:calc(100dvh / 1.15);min-height:0}' }); await page.waitForTimeout(600); await look(page, 'idea-text-after'); await style.evaluate(e => (e as HTMLElement).remove())
   // keyboard
   await go(page, /Go back/); await page.evaluate(() => (document.activeElement as HTMLElement)?.blur())
   for (let i = 0; i < 45; i++) { await page.keyboard.press('Tab'); const at = await page.evaluate(() => { const e = document.activeElement as HTMLElement; const b = e.getBoundingClientRect(); const s = getComputedStyle(e); return `${e.tagName} ${(e.getAttribute('aria-label') || e.textContent || '').replace(/\s+/g, ' ').slice(0, 40)} outline=${s.outlineStyle} ${s.outlineWidth} shown=${b.top >= 0 && b.bottom <= innerHeight && b.left >= 0 && b.right <= innerWidth}` }); say(`tab ${i}: ${at}`) }
