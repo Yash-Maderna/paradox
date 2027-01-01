@@ -73,6 +73,150 @@ fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<File> {
     Ok(file)
 }
 
+/// Swap two files in one step, so a save made at that very moment is not lost.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
+    use std::ffi::{CString, c_char, c_int, c_uint};
+    use std::os::unix::ffi::OsStrExt;
+    let a = CString::new(a.as_os_str().as_bytes())?;
+    let b = CString::new(b.as_os_str().as_bytes())?;
+    #[cfg(target_os = "macos")]
+    let result = {
+        unsafe extern "C" {
+            fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int;
+        }
+        unsafe { renamex_np(a.as_ptr(), b.as_ptr(), 2) as i64 }
+    };
+    #[cfg(target_os = "linux")]
+    let result = {
+        use std::ffi::c_long;
+        unsafe extern "C" {
+            fn syscall(number: c_long, ...) -> c_long;
+        }
+        // renameat2 from the current folder, with RENAME_EXCHANGE.
+        let number: c_long = if cfg!(target_arch = "x86_64") {
+            316
+        } else if cfg!(target_arch = "aarch64") {
+            276
+        } else {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        };
+        let here: c_int = -100;
+        let flags: c_uint = 2;
+        unsafe { syscall(number, here, a.as_ptr(), here, b.as_ptr(), flags) as i64 }
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn exchange(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+fn plain_bytes(path: &Path) -> Option<Vec<u8>> {
+    fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.is_file())
+        .then(|| fs::read(path).ok())
+        .flatten()
+}
+
+const CHANGED: &str = "file changed after its safety loop; rewind stopped";
+
+/// Put a file of the project back, unless somebody saved it in the meantime.
+/// `expected` is what it must hold now, `None` when it must not exist.
+pub(crate) fn replace_expected(
+    path: &Path,
+    temp_name: &str,
+    bytes: &[u8],
+    mode: Option<u32>,
+    expected: Option<&[u8]>,
+) -> Result<()> {
+    let parent = path.parent().context("missing parent directory")?;
+    directory(parent)?;
+    reject_link(path)?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(temp_name)
+        .rand_bytes(0)
+        .tempfile_in(parent)?;
+    if expected.is_some() {
+        temp.as_file()
+            .set_permissions(fs::metadata(path)?.permissions())?;
+    } else if let Some(mode) = mode {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            temp.as_file()
+                .set_permissions(fs::Permissions::from_mode(mode))?;
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+    }
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    let Some(expected) = expected else {
+        temp.persist_noclobber(path).map_err(|error| {
+            if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                anyhow::anyhow!(CHANGED)
+            } else {
+                error.error.into()
+            }
+        })?;
+        #[cfg(unix)]
+        File::open(parent)?.sync_all()?;
+        return Ok(());
+    };
+    ensure!(plain_bytes(path).as_deref() == Some(expected), CHANGED);
+    crate::fault("during_rewind_replace");
+    if exchange(temp.path(), path).is_err() {
+        temp.persist(path).map_err(|error| error.error)?;
+    } else {
+        let mut out = plain_bytes(temp.path());
+        if out.as_deref() != Some(expected) {
+            // Somebody saved just now. Give their newest version its place back.
+            let mut placed = Some(bytes.to_vec());
+            loop {
+                let back = out;
+                if let Err(error) = exchange(temp.path(), path) {
+                    let kept = temp.into_temp_path().keep()?;
+                    return Err(error).context(format!(
+                        "file changed during the rewind; the newer version is in {}",
+                        kept.display()
+                    ));
+                }
+                out = plain_bytes(temp.path());
+                if out == placed {
+                    break;
+                }
+                placed = back;
+            }
+            anyhow::bail!(CHANGED);
+        }
+    }
+    #[cfg(unix)]
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+/// Delete a file of the project, unless somebody saved it in the meantime.
+pub(crate) fn remove_expected(path: &Path, temp_name: &str, expected: &[u8]) -> Result<()> {
+    let parent = path.parent().context("missing parent directory")?;
+    let aside = parent.join(temp_name);
+    fs::rename(path, &aside)?;
+    if plain_bytes(&aside).as_deref() != Some(expected) {
+        if fs::symlink_metadata(path).is_err() {
+            fs::rename(&aside, path)?;
+        }
+        anyhow::bail!(CHANGED);
+    }
+    fs::remove_file(&aside)?;
+    #[cfg(unix)]
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
 impl LocalStore {
     pub fn new(root: PathBuf, size_limit: u64) -> Result<Self> {
         directory(&root)?;
@@ -107,7 +251,8 @@ impl BlobStore for LocalStore {
         );
         let path = self.path(hash)?;
         reject_link(&path)?;
-        let file = if !path.exists() {
+        // A damaged copy is replaced: the right bytes are at hand.
+        let file = if !path.exists() || self.get(hash).is_err() {
             let compressed = zstd::stream::encode_all(bytes, 3)?;
             let file = atomic_write_file(&path, &compressed)?;
             #[cfg(windows)]
@@ -125,7 +270,6 @@ impl BlobStore for LocalStore {
             #[cfg(not(windows))]
             file
         } else {
-            let _ = self.get(hash)?;
             File::open(path)?
         };
         let logical = file.metadata()?.len();

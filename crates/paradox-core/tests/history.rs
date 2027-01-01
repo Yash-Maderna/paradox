@@ -796,3 +796,241 @@ fn going_back_to_the_last_commit_gives_the_line_endings_git_would_give() {
         b"changed\r\n"
     );
 }
+
+fn commit_at(root: &Path, time: &str, args: &[&str]) {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", root.join("no-global"))
+        .env("GIT_AUTHOR_NAME", "Paradox Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Paradox Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .env("GIT_AUTHOR_DATE", time)
+        .env("GIT_COMMITTER_DATE", time)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?}");
+}
+
+#[test]
+fn a_damaged_or_missing_copy_does_not_stop_later_saves_and_is_healed() {
+    let root = fixture();
+    let mut store = open(root.path());
+    save(&mut store, "a.ts", b"one\n");
+    let hash = store.loops("a.ts").unwrap()[0].blob_hash.clone();
+    let file = store.blobs.path(&hash).unwrap();
+    fs::write(&file, b"garbage").unwrap();
+    save(&mut store, "a.ts", b"two\n");
+    fs::remove_file(&file).unwrap();
+    save(&mut store, "a.ts", b"one\n");
+    assert_eq!(store.blobs.get(&hash).unwrap(), b"one\n");
+    fs::remove_file(&file).unwrap();
+    fs::write(root.path().join("a.ts"), b"one\n").unwrap();
+    store.capture(&[PathBuf::from("a.ts")]).unwrap();
+    assert_eq!(store.blobs.get(&hash).unwrap(), b"one\n");
+}
+
+#[test]
+fn a_huge_change_is_saved_and_compared_quickly() {
+    let root = fixture();
+    let mut store = open(root.path());
+    let text = |letter: char| -> Vec<u8> {
+        (0..60_000)
+            .flat_map(|line| format!("{letter}{line}\n").into_bytes())
+            .collect()
+    };
+    let begun = std::time::Instant::now();
+    let first = save(&mut store, "a.ts", &text('x'));
+    let second = save(&mut store, "a.ts", &text('y'));
+    let old = store.resolve("a.ts", &first.to_string()).unwrap();
+    let new = store.resolve("a.ts", &second.to_string()).unwrap();
+    assert!(store.compare("a.ts", &old, &new).unwrap().contains("+y59999"));
+    assert!(begun.elapsed().as_secs() < 30, "{:?}", begun.elapsed());
+}
+
+#[test]
+fn going_back_by_time_knows_what_an_earlier_rewind_put_back() {
+    let root = fixture();
+    let mut store = open(root.path());
+    let good = save(&mut store, "a.ts", b"good\n");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    save(&mut store, "a.ts", b"bad\n");
+    store
+        .rewind_file(Path::new("a.ts"), &good.to_string())
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(3000));
+    save(&mut store, "a.ts", b"later\n");
+    store.rewind_file(Path::new("a.ts"), "2s").unwrap();
+    assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"good\n");
+    store.rewind_file(Path::new("a.ts"), "HEAD").unwrap();
+    store.rewind_file(Path::new("a.ts"), "0s").ok();
+    assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"base a\n");
+}
+
+#[test]
+fn undo_skips_copies_equal_to_the_file_and_ignores_the_clock() {
+    let root = fixture();
+    let mut store = open(root.path());
+    fs::write(root.path().join("a.ts"), b"my work\n").unwrap();
+    store.rewind_file(Path::new("a.ts"), "HEAD").unwrap();
+    store.rewind_file(Path::new("a.ts"), "HEAD").unwrap();
+    store.rewind_file(Path::new("a.ts"), "undo").unwrap();
+    assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"my work\n");
+    store
+        .index
+        .execute("UPDATE loops SET ts=ts+86400000", [])
+        .unwrap();
+    fs::write(root.path().join("a.ts"), b"new and important\n").unwrap();
+    store.rewind_file(Path::new("a.ts"), "HEAD").unwrap();
+    store.rewind_file(Path::new("a.ts"), "undo").unwrap();
+    assert_eq!(
+        fs::read(root.path().join("a.ts")).unwrap(),
+        b"new and important\n"
+    );
+}
+
+#[test]
+fn going_back_by_time_follows_this_branch_not_a_merged_one() {
+    let root = fixture();
+    let path = root.path();
+    git(path, &["checkout", "-qb", "side"]);
+    fs::write(path.join("b.ts"), b"side\n").unwrap();
+    commit_at(path, "2026-01-01T12:00:00Z", &["commit", "-qam", "side"]);
+    git(path, &["checkout", "-q", "main"]);
+    fs::write(path.join("a.ts"), b"v2\n").unwrap();
+    commit_at(path, "2026-01-01T11:00:00Z", &["commit", "-qam", "v2"]);
+    commit_at(
+        path,
+        "2026-01-01T13:00:00Z",
+        &["merge", "-q", "--no-edit", "side"],
+    );
+    fs::write(path.join("a.ts"), b"now\n").unwrap();
+    let mut store = open(path);
+    // 2026-01-01 12:30 UTC
+    let preview = store.preview_at(1_767_270_600_000).unwrap();
+    let plan = preview.plans.iter().find(|plan| plan.path == "a.ts").unwrap();
+    assert_eq!(store.version_bytes("a.ts", &plan.version).unwrap(), b"v2\n");
+}
+
+#[test]
+fn copies_follow_a_rename_back_and_between_branches() {
+    let root = fixture();
+    let path = root.path();
+    let text = "one\ntwo\nthree\nfour\nfive\nsix\n";
+    fs::write(path.join("a.ts"), text).unwrap();
+    git(path, &["commit", "-qam", "longer"]);
+    let mut store = open(path);
+    let id = save(&mut store, "a.ts", format!("{text}seven\n").as_bytes());
+    git(path, &["mv", "a.ts", "c.ts"]);
+    store.capture(&[]).unwrap();
+    assert!(store.resolve("c.ts", &id.to_string()).is_ok());
+    git(path, &["mv", "c.ts", "a.ts"]);
+    store.capture(&[]).unwrap();
+    assert!(store.resolve("a.ts", &id.to_string()).is_ok());
+    git(path, &["checkout", "-qb", "renamed"]);
+    git(path, &["mv", "a.ts", "c.ts"]);
+    store.capture(&[]).unwrap();
+    git(path, &["commit", "-qam", "rename"]);
+    git(path, &["checkout", "-q", "main"]);
+    store.capture(&[]).unwrap();
+    assert!(store.resolve("a.ts", &id.to_string()).is_ok());
+    git(path, &["checkout", "-q", "renamed"]);
+    store.capture(&[]).unwrap();
+    assert!(store.resolve("c.ts", &id.to_string()).is_ok());
+}
+
+#[test]
+fn versions_that_differ_only_in_unreadable_characters_are_not_called_equal() {
+    let root = fixture();
+    let mut store = open(root.path());
+    let first = save(&mut store, "a.ts", b"caf\xe9\n");
+    let second = save(&mut store, "a.ts", b"caf\xe8\n");
+    let old = store.resolve("a.ts", &first.to_string()).unwrap();
+    let new = store.resolve("a.ts", &second.to_string()).unwrap();
+    assert!(!store.compare("a.ts", &old, &new).unwrap().is_empty());
+}
+
+#[test]
+fn files_left_out_by_a_sparse_checkout_are_not_deleted_files() {
+    let root = fixture();
+    let path = root.path();
+    fs::create_dir(path.join("big")).unwrap();
+    fs::write(path.join("big/one.ts"), b"one\n").unwrap();
+    git(path, &["add", "-A"]);
+    git(path, &["commit", "-qm", "big"]);
+    git(path, &["sparse-checkout", "set", "--no-cone", "/*", "!/big/"]);
+    assert!(!path.join("big/one.ts").exists());
+    let mut store = open(path);
+    store.capture(&[]).unwrap();
+    assert!(store.loops("big/one.ts").unwrap().is_empty());
+    let preview = store.preview_at(now().unwrap()).unwrap();
+    assert!(preview.plans.iter().all(|plan| plan.path != "big/one.ts"));
+}
+
+#[test]
+fn a_full_store_is_trimmed_quickly() {
+    let root = fixture();
+    let mut store = open(root.path());
+    save(&mut store, "a.ts", b"start\n");
+    store.index.execute_batch("BEGIN").unwrap();
+    for id in 0..30_000 {
+        store.index.execute("INSERT INTO blobs VALUES(?1,8192)", [format!("{id:064}")]).unwrap();
+        store.index.execute("INSERT INTO loops(worktree,path,blob_hash,ts,message,auto_label,head_sha,pinned,size,kind,deleted,mode) VALUES(?1,'b.ts',?2,?3,'x',1,'',0,1,'save',0,420)", rusqlite::params![store.repo.worktree, format!("{id:064}"), id]).unwrap();
+    }
+    store.index.execute("UPDATE meta SET value=CAST(value AS INTEGER)+30000*8192 WHERE key='blob_bytes'", []).unwrap();
+    store.index.execute_batch("COMMIT").unwrap();
+    store.config.store_cap_bytes = 200_000_000;
+    let begun = std::time::Instant::now();
+    save(&mut store, "a.ts", b"next\n");
+    assert!(store.bytes().unwrap() <= 180_000_000);
+    assert!(begun.elapsed().as_secs() < 30, "{:?}", begun.elapsed());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_edit_that_keeps_size_and_file_time_is_noticed() {
+    let root = fixture();
+    let mut store = open(root.path());
+    save(&mut store, "a.ts", b"aaa\n");
+    let path = root.path().join("a.ts");
+    let time = fs::metadata(&path).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&path, b"bbb\n").unwrap();
+    fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+    assert_eq!(store.capture(&[]).unwrap().saved, 1);
+}
+
+/// An editor saves again and again while the file is put back. Every version it
+/// wrote must be in the file or among the copies.
+#[test]
+fn a_save_made_while_going_back_is_never_lost() {
+    let root = fixture();
+    let mut store = open(root.path());
+    let path = root.path().join("a.ts");
+    for round in 0..60_u64 {
+        save(&mut store, "a.ts", format!("draft {round}\n").as_bytes());
+        let (target, edit) = (path.clone(), format!("edit {round}\n"));
+        let beside = root.path().join("editor.tmp");
+        let bytes = edit.clone();
+        let editor = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_micros(round * 700));
+            fs::write(&beside, bytes).unwrap();
+            // Windows refuses while the other side has the file open.
+            while fs::rename(&beside, &target).is_err() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        });
+        let _ = store.rewind_file(Path::new("a.ts"), "HEAD");
+        editor.join().unwrap();
+        let kept = fs::read(&path).unwrap() == edit.as_bytes()
+            || store.loops("a.ts").unwrap().iter().any(|row| {
+                store
+                    .blobs
+                    .get(&row.blob_hash)
+                    .is_ok_and(|bytes| bytes == edit.as_bytes())
+            });
+        assert!(kept || cfg!(windows), "round {round} was lost");
+    }
+}

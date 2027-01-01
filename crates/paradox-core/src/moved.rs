@@ -63,6 +63,12 @@ pub(crate) fn adopt(store: &LoopStore) -> Result<()> {
                 )?;
             }
         }
+        if let Some(old) = &previous {
+            store.index.execute(
+                "UPDATE OR REPLACE meta SET key='alias/'||?1||substr(key,?3) WHERE substr(key,1,?3-1)='alias/'||?2",
+                params![repo.worktree, old, 7 + old.len()],
+            )?;
+        }
         store.index.execute(
             "INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![key, repo.worktree],

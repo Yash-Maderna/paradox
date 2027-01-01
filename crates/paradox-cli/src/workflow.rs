@@ -19,7 +19,7 @@ fn purge(globals: &[OsString]) {
     if let Ok(repo) = Repo::discover(globals) {
         let log = repo.store.clone();
         // After `git commit -- file`, Git puts the note back into the index.
-        if let Err(error) = paradox_core::commit::strip_staged(&repo) {
+        if let Err(error) = paradox_core::commit::strip_committed(&repo) {
             paradox_core::store::log_at(&log, &format!("post-commit index: {error:#}"));
         }
         if let Err(error) = open_soon(repo).and_then(|mut s| s.purge().map(|_| ())) {

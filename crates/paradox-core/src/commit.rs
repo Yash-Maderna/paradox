@@ -584,6 +584,16 @@ pub fn strip_staged(repo: &Repo) -> Result<usize> {
 
 /// The names of the files a note was taken out of.
 pub fn strip_staged_files(repo: &Repo) -> Result<Vec<String>> {
+    strip_index(repo, false)
+}
+
+/// After a commit of chosen files Git stages them as they are on disk, with
+/// their notes. Files that were not part of the commit keep what was staged.
+pub fn strip_committed(repo: &Repo) -> Result<usize> {
+    Ok(strip_index(repo, true)?.len())
+}
+
+fn strip_index(repo: &Repo, committed_only: bool) -> Result<Vec<String>> {
     let path = index_path(repo)?;
     crate::blob::reject_link(&path)?;
     let lock_path = PathBuf::from(format!("{}.lock", path.display()));
@@ -641,6 +651,9 @@ pub fn strip_staged_files(repo: &Repo) -> Result<Vec<String>> {
             // Git file names are bytes; only the ending matters for the note.
             let shown = String::from_utf8_lossy(name).into_owned();
             if let Some(oid) = stripped_blob(repo, Path::new(&shown), fields[3])? {
+                if committed_only && oid != fields[2] {
+                    continue;
+                }
                 updates.extend_from_slice(format!("{} {oid}\t", fields[1]).as_bytes());
                 updates.extend_from_slice(name);
                 updates.push(0);

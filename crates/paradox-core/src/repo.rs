@@ -86,6 +86,11 @@ impl Repo {
             .context("repository paths must be UTF-8 for loop storage")?;
         let lines: Vec<_> = text.lines().collect();
         ensure!(
+            !lines.is_empty(),
+            "this folder is not inside a Git project: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        ensure!(
             matches!(lines.len(), 4 | 5),
             "loops require unambiguous Git repository paths without line breaks"
         );
@@ -241,6 +246,45 @@ impl Repo {
                     .any(|input| path == input || path.starts_with(&format!("{input}/")))
         }));
         Ok(tracked)
+    }
+
+    /// Files that a partial (sparse) checkout leaves out of the folder.
+    pub(crate) fn left_out(&self) -> Result<HashSet<String>> {
+        if !self.git_dir.join("info/sparse-checkout").exists() {
+            return Ok(HashSet::new());
+        }
+        let output = self.git(&["ls-files", "--cached", "-v", "-z"])?;
+        Ok(output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter_map(|line| {
+                line.strip_prefix(b"S ")
+                    .or_else(|| line.strip_prefix(b"s "))
+            })
+            .filter_map(|path| std::str::from_utf8(path).ok())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// Files named by a person. `None` means the whole project.
+    pub fn named_files(&self, inputs: &[PathBuf]) -> (Option<Vec<PathBuf>>, Vec<String>) {
+        let root = std::fs::canonicalize(&self.root).ok();
+        let (mut files, mut notes) = (Vec::new(), Vec::new());
+        for input in inputs {
+            let full = self.root.join(&self.prefix).join(input);
+            if root.is_some() && std::fs::canonicalize(&full).ok() == root {
+                return (None, notes);
+            }
+            if self.relative(input).is_ok() {
+                files.push(input.clone());
+            } else {
+                notes.push(format!(
+                    "{} was not saved: it is outside this project",
+                    input.display()
+                ));
+            }
+        }
+        (Some(files), notes)
     }
 
     fn git_tracked(&self, selected: &[String]) -> Result<HashSet<String>> {

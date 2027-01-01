@@ -26,7 +26,7 @@ fn capture(args: &[OsString], index: usize) {
     let started = std::time::Instant::now();
     let profile = std::env::var_os("PARADOX_PROFILE_CAPTURE").is_some();
     // Editor and AI save commands must never fail their caller.
-    let options = match LoopArgs::try_parse_from(&args[index..]) {
+    let mut options = match LoopArgs::try_parse_from(&args[index..]) {
         Ok(options) => options,
         Err(error) => {
             let _ = error.print();
@@ -51,6 +51,17 @@ fn capture(args: &[OsString], index: usize) {
         return;
     }
     let log_root = repo.store.clone();
+    if !options.files.is_empty() {
+        let (files, notes) = repo.named_files(&options.files);
+        for note in notes {
+            eprintln!("paradox loop: {note}");
+        }
+        match files {
+            Some(files) if files.is_empty() => return,
+            Some(files) => options.files = files,
+            None => options.files.clear(),
+        }
+    }
     if profile {
         eprintln!("capture profile: discovery {:?}", started.elapsed());
     }
