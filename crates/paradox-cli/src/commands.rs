@@ -321,7 +321,13 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
             } else {
                 println!("Tracked {changed} more file(s)");
                 let notes = store.not_added(&options.paths)?;
-                ensure!(notes.is_empty(), "{}", notes.join("\n"));
+                for note in &notes {
+                    eprintln!("paradox track: {note}");
+                }
+                ensure!(
+                    !notes.iter().any(|note| note.ends_with("no such file")),
+                    "check the names"
+                );
             }
         }
         "rewind" => {

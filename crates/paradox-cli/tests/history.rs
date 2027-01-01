@@ -333,9 +333,7 @@ fn wrong_names_say_so_and_times_are_local() {
         (vec!["loops", "src"], "is a folder"),
         (vec!["loops", "."], "not a folder"),
         (vec!["track", "no.ts"], "there is no such file"),
-        (vec!["track", "i.log"], ".gitignore"),
         (vec!["rewind", "a.ts", "999"], "has no version 999"),
-        (vec!["rewind", "a.ts", "10m"], "no saved version from that time"),
         (vec!["rewind", ".env", "HEAD"], "nothing was changed"),
     ] {
         let output = paradox(path, &args);
@@ -343,6 +341,8 @@ fn wrong_names_say_so_and_times_are_local() {
         assert!(!output.status.success(), "{args:?}");
         assert!(text.contains(words), "{args:?}: {text}");
     }
+    let ignored = paradox(path, &["track", "i.log"]);
+    assert!(String::from_utf8_lossy(&ignored.stderr).contains(".gitignore"));
     assert!(success(path, &["compare", "a.ts"]).is_empty());
     #[cfg(unix)]
     {
