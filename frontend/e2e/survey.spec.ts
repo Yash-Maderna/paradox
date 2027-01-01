@@ -7,7 +7,8 @@ import { join, resolve } from 'node:path'
 const binary = resolve(process.env.PARADOX_BIN!)
 const shots = resolve('../screens'); mkdirSync(shots, { recursive: true })
 const say = (text: string) => { console.log('SURVEY ' + text); appendFileSync(join(shots, 'notes.txt'), text + '\n') }
-test.setTimeout(900_000)
+test.setTimeout(600_000)
+test.use({ actionTimeout: 8000 })
 async function project(empty = false) {
   const root = mkdtempSync(join(tmpdir(), 'coffee-shop-'))
   const env = { ...process.env, GIT_CONFIG_GLOBAL: join(root, 'none') }
@@ -53,15 +54,16 @@ async function look(page: Page, name: string, axe = false) {
   if (axe) { const result = await new AxeBuilder({ page }).exclude('.monaco-diff-editor').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze(); for (const v of result.violations) say(`${name}: axe ${v.impact} ${v.id}: ${v.nodes.slice(0, 5).map(n => `${n.target} ${(n.any[0]?.message ?? '').slice(0, 150)}`).join(' | ')}`) }
 }
 const go = (page: Page, name: RegExp) => page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name }).click()
+async function reachable(page: Page, tag: string) { for (const b of await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button').all()) { const box = (await b.boundingBox())!; const w = page.viewportSize()!.width; if (box.x < 0 || box.x + box.width > w + 1) say(`${tag}: out of reach ${await b.textContent()}`) } }
 async function tour(page: Page, tag: string, axe: boolean) {
-  await go(page, /Go back/); await page.getByRole('button', { name: /src\/cart.ts/ }).click().catch(() => say(tag + ' no cart')); await page.waitForTimeout(1500); await look(page, `${tag}-1-goback`, axe)
+  await reachable(page, tag); await go(page, /Go back/); await page.getByRole('button', { name: /src\/cart.ts/ }).click().catch(() => say(tag + ' no cart')); await page.waitForTimeout(1500); await look(page, `${tag}-1-goback`, axe)
   await go(page, /Changes/); await look(page, `${tag}-2-changes`, axe); await page.locator('.file-name').filter({ hasText: 'menu.ts' }).first().click(); await page.waitForTimeout(1200); await page.getByText('Select hunks or lines').click().catch(() => say('no select')); await look(page, `${tag}-3-diff`, axe)
   await go(page, /History/); await page.waitForTimeout(600); await page.locator('.graph-row').first().click(); await page.waitForTimeout(900); await look(page, `${tag}-4-history`, axe)
   await go(page, /More/); for (const [i, part] of ['Branches', 'Remotes', 'Stash', 'File history & conflicts'].entries()) { await page.getByRole('button', { name: part, exact: true }).click(); await look(page, `${tag}-5-more-${i}`, axe) }
 }
 test('survey', async ({ browser }) => {
   const p = await project()
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } }); const page = await context.newPage()
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } }); const page = await context.newPage(); page.setDefaultTimeout(8000)
   page.on('pageerror', e => say('page error ' + e.message)); page.on('console', m => { if (m.type() === 'error') say('console ' + m.text()) })
   await page.goto(p.url); await page.waitForTimeout(1500); await look(page, '0-first', true)
   await page.getByRole('button', { name: 'Fix it' }).click().catch(() => say('no fix it button')); await page.waitForTimeout(2500)
@@ -73,8 +75,9 @@ test('survey', async ({ browser }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   // keyboard
   await go(page, /Go back/); await page.evaluate(() => (document.activeElement as HTMLElement)?.blur())
-  for (let i = 0; i < 45; i++) { await page.keyboard.press('Tab'); const at = await page.evaluate(() => { const e = document.activeElement as HTMLElement; const b = e.getBoundingClientRect(); const s = getComputedStyle(e); return `${e.tagName} ${(e.getAttribute('aria-label') || e.textContent || '').slice(0, 40)} outline=${s.outlineStyle} ${s.outlineWidth} shown=${b.top >= 0 && b.bottom <= innerHeight && b.left >= 0 && b.right <= innerWidth}` }); say(`tab ${i}: ${at}`) }
+  for (let i = 0; i < 45; i++) { await page.keyboard.press('Tab'); const at = await page.evaluate(() => { const e = document.activeElement as HTMLElement; const b = e.getBoundingClientRect(); const s = getComputedStyle(e); return `${e.tagName} ${(e.getAttribute('aria-label') || e.textContent || '').replace(/\s+/g, ' ').slice(0, 40)} outline=${s.outlineStyle} ${s.outlineWidth} shown=${b.top >= 0 && b.bottom <= innerHeight && b.left >= 0 && b.right <= innerWidth}` }); say(`tab ${i}: ${at}`) }
   // going back and its question
+  await page.getByRole('button', { name: /src\/cart.ts/ }).click(); await page.waitForTimeout(800)
   await page.getByRole('group', { name: 'Timeline' }).getByRole('button').nth(3).click(); await page.waitForTimeout(800)
   await page.getByRole('button', { name: /^Go back to/ }).click(); await look(page, 'ask-goback', true); await page.keyboard.press('Escape'); say('dialog after Escape: ' + await page.locator('dialog[open]').count())
   await page.getByRole('button', { name: /^Go back to/ }).click(); await page.locator('dialog[open]').getByRole('button', { name: /^Go back to/ }).click(); await page.waitForTimeout(1500); await look(page, 'went-back')
@@ -97,6 +100,6 @@ test('survey', async ({ browser }) => {
 test('empty project', async ({ page }) => {
   const p = await project(true)
   await page.goto(p.url); await page.waitForTimeout(1500); await look(page, 'empty-1', true); await go(page, /Changes/); await look(page, 'empty-2'); await go(page, /History/); await look(page, 'empty-3'); await go(page, /More/); await page.waitForTimeout(800); await look(page, 'empty-4')
-  await page.goto(new URL(p.url).origin + '/?token=00'); await page.waitForTimeout(800); await look(page, 'bad-link'); say('bad link: ' + (await page.locator('body').innerText()).slice(0, 300))
+  await page.context().clearCookies(); await page.goto(new URL(p.url).origin + '/?token=00'); await page.waitForTimeout(800); await look(page, 'bad-link'); say('bad link: ' + (await page.locator('body').innerText()).slice(0, 300))
   p.child.kill(); expect(1).toBe(1)
 })
