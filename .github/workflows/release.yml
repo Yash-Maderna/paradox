@@ -15,36 +15,44 @@ jobs:
       matrix:
         include:
           # The older Ubuntu keeps the program usable on older systems.
-          - { name: linux-x64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
-          - { name: linux-arm64, os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
-          - { name: macos-arm64, os: macos-15, target: aarch64-apple-darwin }
-          - { name: macos-x64, os: macos-15, target: x86_64-apple-darwin }
-          - { name: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: ubuntu-22.04, builds: 'linux-x64=x86_64-unknown-linux-gnu' }
+          - { os: ubuntu-22.04-arm, builds: 'linux-arm64=aarch64-unknown-linux-gnu' }
+          # One Mac builds for both kinds of Mac.
+          - { os: macos-15, builds: 'macos-arm64=aarch64-apple-darwin macos-x64=x86_64-apple-darwin' }
+          - { os: windows-latest, builds: 'windows-x64=x86_64-pc-windows-msvc' }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     defaults: { run: { shell: bash } }
     env: { MACOSX_DEPLOYMENT_TARGET: '11.0' }
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/frontend
       - uses: dtolnay/rust-toolchain@stable
-        with: { targets: '${{ matrix.target }}' }
-      - run: rustup target add ${{ matrix.target }}
-      - run: cargo build --release --locked -p paradox-cli --target ${{ matrix.target }}
-      - name: Pack the program with its licences
+      - name: Build and pack the program with its licences
         run: |
-          mkdir -p paradox out
-          python3 scripts/third_party.py ${{ matrix.target }} paradox/THIRD_PARTY.txt
-          cp LICENSE paradox/
-          if [ "$RUNNER_OS" = Windows ]; then
-            cp target/${{ matrix.target }}/release/paradox.exe paradox/
-            7z a -bso0 out/paradox-${{ matrix.name }}.zip paradox
-          else
-            cp target/${{ matrix.target }}/release/paradox paradox/
-            tar -czf out/paradox-${{ matrix.name }}.tar.gz paradox
-          fi
+          mkdir -p out
+          for build in ${{ matrix.builds }}; do
+            name=${build%%=*}; target=${build#*=}
+            rustup target add "$target"
+            cargo build --release --locked -p paradox-cli --target "$target"
+            rm -rf paradox && mkdir paradox
+            python3 scripts/third_party.py "$target" paradox/THIRD_PARTY.txt
+            cp LICENSE paradox/
+            if [ "$RUNNER_OS" = Windows ]; then
+              cp "target/$target/release/paradox.exe" paradox/
+              7z a -bso0 "out/paradox-$name.zip" paradox
+            else
+              cp "target/$target/release/paradox" paradox/
+              tar -czf "out/paradox-$name.tar.gz" paradox
+            fi
+          done
+      - name: Start the Intel Mac program as well
+        if: runner.os == 'macOS'
+        run: |
+          file paradox/paradox
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then python3 scripts/release_check.py paradox/paradox; else echo 'Rosetta is missing: not started'; fi
       - uses: actions/upload-artifact@v4
-        with: { name: 'download-${{ matrix.name }}', path: out/, if-no-files-found: error, retention-days: 14 }
+        with: { name: 'download-${{ matrix.os }}', path: out/, if-no-files-found: error, retention-days: 14 }
   collect:
     needs: build
     runs-on: ubuntu-latest
