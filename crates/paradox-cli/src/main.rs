@@ -142,7 +142,7 @@ fn capture(args: &[OsString], index: usize) {
     after_help = "A loop is one saved version of a file. They stay on this computer, inside .git.\n\n\
   init                        Set up saving for VS Code, Cursor and Claude Code, and Git hooks\n  \
   init --uninstall            Take that out again; saved versions stay\n  \
-  watch --background          Save every change while you work, with any editor\n  \
+  watch --background          Save changes while you work, from any program\n  \
   watch --status, --stop      Is it running? Stop it\n  \
   loop [file...]              Save now; --stats shows how much is stored, --gc tidies up\n\n  \
   loops <file>                List the saved versions of a file\n  \
@@ -155,7 +155,7 @@ fn capture(args: &[OsString], index: usize) {
   commit [file...]            Commit all changes, new files too, without private notes\n  \
   ui [--no-open]              Open the page in your browser\n\n\
 A version is a number from `loops`, a time ago (10m, 2h), a message, HEAD or working.\n\
-A private note is a first line such as `//> fix login`. It names the version and stays out of commits.\n\n\
+A private note is a first line such as `//> fix login`. It names the version, and `paradox commit` leaves it out.\n\n\
 For other editors and AI tools:\n  \
   init --print-editor-config neovim|jetbrains|sublime\n  \
   init --print-agent-rule [--guide-path path]\n\n\

@@ -225,7 +225,7 @@ pub fn init(args: &[OsString], index: usize) -> Result<i32> {
         println!(
             "Paradox is set up. It keeps saves of files that Git tracks:\n  \
              VS Code, Cursor  once the extension \"Run on Save\" (emeraldwalk.runonsave) is installed\n  \
-             Claude Code      the files it edits\n  \
+             Claude Code      files changed with its edit tools, not by shell commands\n  \
              anything else    while `paradox watch --background` runs; it stops when nothing happens for a while"
         );
         let changed: Vec<_> = files

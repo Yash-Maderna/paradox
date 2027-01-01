@@ -5,11 +5,13 @@ operations use the installed Git binary. `paradox git <args>` is the explicit
 escape for pure Git behavior.
 
 Before editing a tracked file, write a fresh one-line description on its first
-line using its comment syntax followed by `>`. Examples are `//> fix validation`,
+line using its comment syntax followed by `>`. The forms are `//> fix validation`,
 `#> handle empty input`, `-- > add index`, `;> update config`, `%> fix equation`,
 `/*> adjust spacing */` and `<!--> fix layout -->`. Include the closing delimiter
-for CSS and HTML forms. In a kind of file without one of these comment forms write
-no message; it would be committed as text. After a shebang or a standalone `<?php`, use line two.
+for CSS and HTML forms. Use the form that is a
+comment in that kind of file; in Markdown, HTML and XML only `<!--> -->`. Write no
+message in Haskell, log, CSV, TSV, patch or diff files, or in any kind without one
+of these comment forms: it would be committed as text. After a shebang or a standalone `<?php`, use line two.
 Never insert comments into JSON; Paradox labels those edits automatically. A
 message left unchanged on the next save is stale and gets an automatic diff label.
 
@@ -33,7 +35,7 @@ idle timeout is 30 minutes; `watch_idle_minutes = 0` disables that timeout.
 On Linux, heed any inotify coverage warning: it lists uncovered directories and
 explains how to raise the watch limit.
 
-Commit with `paradox commit -m "message"`, or name files to commit only those
-paths. Git's staged content loses valid marker lines; working files keep them.
+`paradox commit -m "message"` commits all changes, new files too. Name files to
+commit only those. Git's staged content loses valid marker lines; working files keep them.
 Retained markers may therefore appear as working changes after commit. Never
 edit `<git-common-dir>/paradox` directly or stage legacy `.paradox` contents.
