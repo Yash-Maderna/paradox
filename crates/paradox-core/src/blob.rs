@@ -49,7 +49,7 @@ pub(crate) fn reject_link(path: &Path) -> Result<()> {
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    atomic_write_file(path, bytes).map(|_| ())
+    atomic_write_file(path, bytes, true).map(|_| ())
 }
 
 /// Windows takes names above 260 characters only in their long form.
@@ -64,7 +64,25 @@ fn long(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<File> {
+/// On macOS waiting until the drive itself has written everything is slow. For
+/// many files it is enough to hand each over and to wait once at the end.
+fn flush(file: &File, _wait: bool) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if !_wait {
+        use std::os::fd::AsRawFd;
+        unsafe extern "C" {
+            fn fsync(file: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        return if unsafe { fsync(file.as_raw_fd()) } == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        };
+    }
+    file.sync_all()
+}
+
+fn atomic_write_file(path: &Path, bytes: &[u8], wait: bool) -> Result<File> {
     let parent = path.parent().context("missing parent directory")?;
     directory(parent)?;
     let path = &long(path);
@@ -80,10 +98,10 @@ fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<File> {
     temp.write_all(&bytes[..middle])?;
     crate::fault("during_blob_write");
     temp.write_all(&bytes[middle..])?;
-    temp.as_file().sync_all()?;
+    flush(temp.as_file(), wait)?;
     let file = temp.persist(path).map_err(|e| e.error)?;
     #[cfg(unix)]
-    File::open(parent)?.sync_all()?;
+    flush(&File::open(parent)?, wait)?;
     Ok(file)
 }
 
@@ -288,8 +306,16 @@ impl LocalStore {
     }
 }
 
-impl BlobStore for LocalStore {
-    fn put(&self, hash: &str, bytes: &[u8]) -> Result<u64> {
+impl LocalStore {
+    /// The drive has everything that was written without waiting for it.
+    pub(crate) fn settle(&self) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        File::open(&self.root)?.sync_all()?;
+        Ok(())
+    }
+
+    /// Without `wait`, call `settle` before anything relies on the copy.
+    pub(crate) fn write(&self, hash: &str, bytes: &[u8], wait: bool) -> Result<u64> {
         ensure!(
             bytes.len() as u64 <= self.size_limit,
             "blob exceeds file size limit"
@@ -303,7 +329,7 @@ impl BlobStore for LocalStore {
         // A damaged copy is replaced: the right bytes are at hand.
         let file = if !path.exists() || self.get(hash).is_err() {
             let compressed = zstd::stream::encode_all(bytes, 3)?;
-            let file = atomic_write_file(&path, &compressed)?;
+            let file = atomic_write_file(&path, &compressed, wait)?;
             #[cfg(windows)]
             {
                 use std::os::windows::fs::OpenOptionsExt;
@@ -327,6 +353,12 @@ impl BlobStore for LocalStore {
         // Charge at least a block plus a directory allowance per object. Tiny
         // compressed versions must not evade the cap through allocation slack.
         Ok(allocated.max(logical).max(4096).saturating_add(4096))
+    }
+}
+
+impl BlobStore for LocalStore {
+    fn put(&self, hash: &str, bytes: &[u8]) -> Result<u64> {
+        self.write(hash, bytes, true)
     }
 
     fn get(&self, hash: &str) -> Result<Vec<u8>> {

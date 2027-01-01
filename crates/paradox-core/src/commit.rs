@@ -282,7 +282,7 @@ pub fn execute_commit(
         .and_then(|store| store.context("another Paradox command is busy"))
         .and_then(|mut store| store.capture(&[]).map(|_| ()))
     {
-        crate::store::log_at(&log, &format!("fallback scan: {error:#}"));
+        crate::store::tell_unkept(&log, &error);
     }
     let existing_index = matches!(stage, StagePolicy::ExistingIndex);
     let may_be_empty = has_option(&args, None, &["--amend", "--allow-empty"]);

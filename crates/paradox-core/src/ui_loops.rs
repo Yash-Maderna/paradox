@@ -54,7 +54,7 @@ fn binary(bytes: &[u8]) -> bool {
 
 /// Changed tracked files whose current contents were never saved. Files that
 /// Paradox skips on purpose are not counted as missed.
-fn missed(store: &LoopStore) -> Result<usize> {
+pub fn missed(store: &LoopStore) -> Result<usize> {
     let mut count = 0;
     for path in store.repo.dirty()? {
         if store.denied(&path) {
