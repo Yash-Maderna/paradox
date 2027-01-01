@@ -759,7 +759,7 @@ pub(super) fn write_result(store: &mut LoopStore, path: &str, bytes: Option<&[u8
         }
     }
     let hash = blake3::hash(bytes.unwrap_or_default()).to_hex().to_string();
-    store.writing_marker(path, &hash, bytes.is_none())?;
+    let _ = store.writing_marker(path, &hash, bytes.is_none())?;
     if let Some(bytes) = bytes {
         crate::blob::atomic_write(&target, bytes)?;
         let metadata = store

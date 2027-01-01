@@ -70,11 +70,23 @@ pub(crate) struct NewLoop<'a> {
 }
 
 pub(crate) fn stamp(meta: &fs::Metadata) -> Result<(i64, u64)> {
-    let time = meta.modified()?.duration_since(UNIX_EPOCH)?.as_nanos();
-    Ok((
-        i64::try_from(time).context("file time exceeds supported range")?,
-        meta.len(),
-    ))
+    let time = match meta.modified()?.duration_since(UNIX_EPOCH) {
+        Ok(time) => i64::try_from(time.as_nanos()).context("file time exceeds supported range")?,
+        Err(before) => -i64::try_from(before.duration().as_nanos())
+            .context("file time exceeds supported range")?,
+    };
+    // Programs can keep a file's old time while changing it. The system's own
+    // change time cannot be kept, so both together tell such an edit.
+    #[cfg(unix)]
+    let time = {
+        use std::os::unix::fs::MetadataExt;
+        let changed = meta
+            .ctime()
+            .wrapping_mul(1_000_000_000)
+            .wrapping_add(meta.ctime_nsec());
+        time.wrapping_mul(31).wrapping_add(changed)
+    };
+    Ok((time, meta.len()))
 }
 
 pub(crate) fn file_mode(meta: &fs::Metadata) -> Option<u32> {
@@ -521,7 +533,17 @@ impl LoopStore {
             eprintln!("capture profile: metadata {:?}", started.elapsed());
         }
         let mut report = CaptureReport::default();
+        // Files that Git leaves out of the folder on purpose are not deleted.
+        let left_out = if metadata.iter().any(|meta| matches!(meta, Ok(None))) {
+            self.repo.left_out()?
+        } else {
+            HashSet::new()
+        };
         for (path, meta) in tracked.into_iter().zip(metadata) {
+            if matches!(meta, Ok(None)) && left_out.contains(&path) {
+                report.unchanged += 1;
+                continue;
+            }
             let cache = match &cache_map {
                 Some(map) => map.get(&path).cloned(),
                 None => self.cache(&path)?,
@@ -672,12 +694,14 @@ impl LoopStore {
         if latest
             .as_ref()
             .is_some_and(|(old, deleted)| !deleted && old == &hash)
+            && self.blobs.exists(&hash)?
         {
             self.cache_write(path, state, &hash)?;
             return Ok((false, true, false));
         }
         let previous = match latest {
-            Some((old, false)) => self.blobs.get(&old)?,
+            // Only for the label. A damaged copy must not stop later saves.
+            Some((old, false)) => self.blobs.get(&old).unwrap_or_default(),
             _ => Vec::new(),
         };
         let (message, auto_label) = match kind.1 {
@@ -790,6 +814,10 @@ impl LoopStore {
     }
 
     fn metadata_bytes(&self) -> Result<u64> {
+        Ok(self.index_bytes()? + self.side_file_bytes()?)
+    }
+
+    fn index_bytes(&self) -> Result<u64> {
         // WAL is short-lived and truncated on successful command completion.
         let pages: u64 = self
             .index
@@ -800,6 +828,10 @@ impl LoopStore {
         let page_size: u64 = self
             .index
             .query_row("PRAGMA page_size", [], |r| sql_size(r, 0))?;
+        Ok(pages.saturating_sub(free) * page_size)
+    }
+
+    fn side_file_bytes(&self) -> Result<u64> {
         let other: u64 = [
             "index.sqlite3-shm",
             "lock",
@@ -835,7 +867,7 @@ impl LoopStore {
                 markers += entry.metadata()?.len().max(4096);
             }
         }
-        Ok(pages.saturating_sub(free) * page_size + other + markers + pending + 8192)
+        Ok(other + markers + pending + 8192)
     }
 
     pub fn bytes(&self) -> Result<u64> {
@@ -853,16 +885,27 @@ impl LoopStore {
             return Ok(garbage);
         }
         let target = (self.config.store_cap_bytes as u128 * 9 / 10) as u64;
-        while self.bytes()? > target {
-            let oldest = self
-                .index
-                .query_row(
-                    "SELECT l.id,l.blob_hash FROM loops l WHERE l.pinned=0 AND EXISTS(SELECT 1 FROM loops newer WHERE newer.worktree=l.worktree AND newer.path=l.path AND newer.id>l.id) ORDER BY l.ts,l.id LIMIT 1",
-                    [],
-                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-                )
-                .optional()?;
-            let Some((id, hash)) = oldest else {
+        // One ordered list, one look at the other files: a full store holds
+        // tens of thousands of copies and everybody waits for this.
+        let side_files = self.side_file_bytes()?;
+        let mut oldest = self
+            .index
+            .prepare(
+                "SELECT id,blob_hash FROM loops WHERE pinned=0 AND id NOT IN (SELECT MAX(id) FROM loops GROUP BY worktree,path) ORDER BY ts,id",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(i64, String)>>>()?
+            .into_iter();
+        let used = |store: &Self| -> Result<u64> {
+            let blobs: u64 = store.index.query_row(
+                "SELECT CAST(value AS INTEGER) FROM meta WHERE key='blob_bytes'",
+                [],
+                |r| sql_size(r, 0),
+            )?;
+            Ok(blobs + store.index_bytes()? + side_files)
+        };
+        while used(self)? > target {
+            let Some((id, hash)) = oldest.next() else {
                 self.log("Storage cap cannot be met without removing pinned or newest per-file loops; retained those loops");
                 eprintln!(
                     "paradox: storage cap exceeded; pinned and newest per-file loops were retained"
@@ -918,6 +961,10 @@ impl LoopStore {
                 [],
             )?;
             self.index.execute("UPDATE meta SET value=(SELECT COALESCE(SUM(stored_size),0) FROM blobs) WHERE key='blob_bytes'", [])?;
+            self.index.execute(
+                "DELETE FROM meta WHERE key LIKE 'restored/%' AND CAST(substr(key,10) AS INTEGER) NOT IN (SELECT id FROM loops)",
+                [],
+            )?;
             self.evict()
         })() {
             Ok(g) => g,

@@ -1,4 +1,5 @@
 use anyhow::{Result, ensure};
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -44,6 +45,77 @@ impl Repo {
 }
 
 impl LoopStore {
+    fn other_names(&self, path: &str) -> Result<Vec<String>> {
+        let text: Option<String> = self
+            .index
+            .query_row(
+                "SELECT value FROM meta WHERE key=?1",
+                [format!("alias/{}/{path}", self.repo.worktree)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(text
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default())
+    }
+
+    /// Remember the earlier names of a file whose copies moved along with it.
+    fn remember_name(&self, old: &str, new: &str) -> Result<()> {
+        let mut names = vec![old.to_owned()];
+        names.extend(self.other_names(old)?);
+        names.extend(self.other_names(new)?);
+        let mut seen = HashSet::from([new.to_owned()]);
+        names.retain(|name| seen.insert(name.clone()));
+        names.truncate(16);
+        let key = |path: &str| format!("alias/{}/{path}", self.repo.worktree);
+        self.index
+            .execute("DELETE FROM meta WHERE key=?1", [key(old)])?;
+        self.index.execute(
+            "INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            rusqlite::params![key(new), serde_json::to_string(&names)?],
+        )?;
+        Ok(())
+    }
+
+    /// A rename that was undone, or that the current branch does not have: the
+    /// copies belong to the name that exists now.
+    fn follow_undone_renames(&self) -> Result<()> {
+        let prefix = format!("alias/{}/", self.repo.worktree);
+        let current: Vec<String> = self
+            .index
+            .prepare("SELECT substr(key,?1) FROM meta WHERE substr(key,1,?2)=?3")?
+            .query_map(
+                rusqlite::params![prefix.len() + 1, prefix.len(), prefix],
+                |row| row.get(0),
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        if current.is_empty() {
+            return Ok(());
+        }
+        let mut asked = current.clone();
+        for path in &current {
+            asked.extend(self.other_names(path)?);
+        }
+        let present = self.repo.tracked(&asked)?;
+        let mut back = Vec::new();
+        for path in &current {
+            let other = self
+                .other_names(path)?
+                .into_iter()
+                .find(|name| present.contains(name));
+            match (present.contains(path), other) {
+                (false, Some(other)) => back.push((path.clone(), other)),
+                // Both exist, so they are two different files from now on.
+                (true, Some(_)) => {
+                    self.index
+                        .execute("DELETE FROM meta WHERE key=?1", [format!("{prefix}{path}")])?;
+                }
+                _ => {}
+            }
+        }
+        self.apply_git_renames(&back)
+    }
+
     fn apply_git_renames(&self, renames: &[(String, String)]) -> Result<()> {
         if renames.is_empty() {
             return Ok(());
@@ -59,6 +131,7 @@ impl LoopStore {
                 if self.denied(old) || self.denied(new) || old == new {
                     continue;
                 }
+                self.remember_name(old, new)?;
                 self.index.execute(
                     "UPDATE loops SET path=?1 WHERE worktree=?2 AND path=?3",
                     rusqlite::params![new, self.repo.worktree, old],
@@ -101,6 +174,7 @@ impl LoopStore {
             Ok(renames) => self.apply_git_renames(&renames)?,
             Err(error) => self.log(&format!("staged rename detection skipped: {error:#}")),
         }
+        self.follow_undone_renames()?;
         if let Some(signature) = self.repo.index_signature() {
             self.index.execute("INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![key, signature])?;
         }
@@ -122,6 +196,7 @@ impl LoopStore {
         }
         let changes = self.repo.changes()?;
         self.apply_git_renames(&changes.renames)?;
+        self.follow_undone_renames()?;
         if let Some(signature) = self.repo.index_signature() {
             self.index.execute("INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![key, signature])?;
             self.index.execute("INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![format!("rename_index/{}", self.repo.worktree), signature])?;

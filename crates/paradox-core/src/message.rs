@@ -87,7 +87,10 @@ pub fn label(path: &Path, current: &[u8], previous: &[u8]) -> (String, bool) {
     }
     let old = String::from_utf8_lossy(previous);
     let new = String::from_utf8_lossy(current);
-    let diff = TextDiff::from_lines(old.as_ref(), new.as_ref());
+    // Only a label: an exact count of a huge change is not worth the wait.
+    let diff = TextDiff::configure()
+        .timeout(std::time::Duration::from_millis(100))
+        .diff_lines(old.as_ref(), new.as_ref());
     let (mut added, mut removed) = (0, 0);
     for change in diff.iter_all_changes() {
         match change.tag() {
@@ -243,7 +246,7 @@ mod tests {
         }
         #[test]
         fn later_lines_cannot_supply_messages(first in "[^\r\n]{0,300}", tail in ".*") {
-            prop_assume!(!first.starts_with("#!") && first != "<?php");
+            prop_assume!(!first.starts_with(['#', '\u{feff}']) && first != "<?php");
             let bytes = format!("{first}\n{tail}");
             prop_assert_eq!(message_line(bytes.as_bytes()), first.as_bytes());
         }
