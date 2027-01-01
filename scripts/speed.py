@@ -23,4 +23,4 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     g('add','.'); g('commit','-qm','a'); subprocess.run([new,'loop'],cwd=r,capture_output=True)
     for x in names: (r/x).write_text(f'new {x}')
     for i in (0,50):
-        t=time.time(); o=subprocess.run([new,'loop',*names[i:i+50]],cwd=r,capture_output=True); print('PROFILE total',round(time.time()-t,3),repr(o.stderr),flush=True)
+        t=time.time(); o=subprocess.run([new,'loop',*names[i:i+50]],cwd=r,capture_output=True); print('PROFILE total','%.3f' % (time.time()-t),repr(o.stderr),flush=True)
