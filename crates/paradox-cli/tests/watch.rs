@@ -163,8 +163,19 @@ impl<'a> Session<'a> {
     }
     #[track_caller]
     fn stop(&mut self) {
+        let errors = self.root.join(".watch-stderr");
+        let before = fs::metadata(&errors).map_or(0, |m| m.len()) as usize;
+        let start = Instant::now();
         px(self.root, &["watch", "--stop"]);
+        let asked = start.elapsed();
         self.wait_exit();
+        if start.elapsed() > Duration::from_secs(8) {
+            let text = fs::read_to_string(&errors).unwrap_or_default();
+            println!("STOPSLOW asked={asked:?} all={:?}", start.elapsed());
+            let lines: Vec<_> = text[before..].lines().collect();
+            for line in lines.iter().take(60).chain(lines.iter().rev().take(25).rev()) { println!("S {line}"); }
+            println!("S count {}", lines.len());
+        }
     }
 }
 impl Drop for Session<'_> {

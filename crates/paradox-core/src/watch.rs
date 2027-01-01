@@ -763,10 +763,12 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
     let mut touched: HashSet<String> = HashSet::new();
     let mut touched_at: Option<(Instant, Instant)> = None;
     let mut look_at_all = false;
+    let began = Instant::now();
     coverage.interrupted = false;
     let result = (|| -> Result<()> {
         loop {
             let clock = Instant::now();
+            eprintln!("T {:?} loop pending={} stopping={stopping} bulk={bulk} touched={}", began.elapsed(), pending.len(), touched_at.is_some());
             if let Some(threshold) = bulk_started.take() {
                 // Saves kept before the burst are relabelled but never removed:
                 // they can be the only copy of what somebody just wrote.
@@ -980,7 +982,9 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 .flatten();
             let deadline = batch_due.into_iter().chain(idle_due).chain(look_due).min();
             let timeout = deadline.map(|time| time.saturating_duration_since(clock));
-            match receive(&receiver, timeout)? {
+            let got = receive(&receiver, timeout)?;
+            match &got { Some(Message::Event(Ok(e), at)) => eprintln!("T {:?} event late={:?} {:?} {:?}", began.elapsed(), at.elapsed(), e.kind, e.paths), Some(_) => eprintln!("T {:?} other", began.elapsed()), None => eprintln!("T {:?} timeout", began.elapsed()) }
+            match got {
                 Some(Message::Stop) => stopping = true,
                 Some(Message::Event(Err(error), _)) => {
                     log_at(&repo.store, &format!("watch native event: {error}"));
