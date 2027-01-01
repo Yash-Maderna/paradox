@@ -41,7 +41,7 @@ impl Git {
         args: &[&str],
         input: Option<&[u8]>,
     ) -> Result<std::process::Output> {
-        let command = self.repo.command(args);
+        let command = self.repo.background(args);
         let argv = std::iter::once(command.get_program())
             .chain(command.get_args())
             .map(|arg| arg.to_string_lossy().into_owned())
