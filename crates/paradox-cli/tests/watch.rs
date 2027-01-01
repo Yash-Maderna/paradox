@@ -57,6 +57,22 @@ fn wait_for(mut condition: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+/// Like `wait_for`, for slow work. Says what was there when time ran out.
+fn wait_in(root: &Path, seconds: u64, mut condition: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !condition() {
+        if start.elapsed() > Duration::from_secs(seconds) {
+            let text = |name: &str| fs::read_to_string(root.join(name)).unwrap_or_default();
+            panic!(
+                "timed out with {} copies\nlog: {}\nerrors: {}",
+                count(root),
+                text(".git/paradox/log"),
+                text(".watch-stderr")
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
 fn fixture(files: usize) -> tempfile::TempDir {
     let temp = tempfile::Builder::new()
         .prefix("paradox-watch-")
@@ -302,8 +318,11 @@ fn checkout_sized_bulk_operation_is_one_scan_per_changed_file() {
         )
         .unwrap();
     }
-    wait_for(|| count(root) == 500);
+    let start = Instant::now();
+    wait_in(root, 90, || count(root) >= 500);
+    println!("500 files took {:?}", start.elapsed());
     std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(count(root), 500);
     let store = store(root);
     assert_eq!(
         store
@@ -985,7 +1004,7 @@ fn a_file_that_cannot_be_read_just_now_is_tried_again() {
         std::thread::sleep(Duration::from_millis(1000));
         drop(held);
     }
-    wait_for(|| {
+    wait_in(root, 20, || {
         store(root)
             .loops("src/0.ts")
             .unwrap()
