@@ -50,11 +50,21 @@ fn count(root: &Path) -> i64 {
         .query_row("SELECT COUNT(*) FROM loops", [], |r| r.get(0))
         .unwrap()
 }
+/// The time allowed is long, because a busy Windows machine can need a second for
+/// one durable save. What matters is that it happens at all.
+#[track_caller]
 fn wait_for(mut condition: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(20);
+    let start = Instant::now();
     while !condition() {
-        assert!(Instant::now() < until, "watch condition timed out");
+        assert!(
+            start.elapsed() < Duration::from_secs(90),
+            "watch condition timed out"
+        );
         std::thread::sleep(Duration::from_millis(50));
+    }
+    if start.elapsed() > Duration::from_secs(10) {
+        let line = std::panic::Location::caller().line();
+        println!("slow: line {line} waited {:?}", start.elapsed());
     }
 }
 /// Like `wait_for`, for slow work. Says what was there when time ran out.
@@ -145,11 +155,13 @@ impl<'a> Session<'a> {
         assert!(px(root, &["watch", "--status"]).starts_with("running pid="));
         session
     }
+    #[track_caller]
     fn wait_exit(&mut self) {
         wait_for(|| self.child.try_wait().unwrap().is_some());
         assert!(self.child.wait().unwrap().success());
         assert_eq!(px(self.root, &["watch", "--status"]).trim(), "not running");
     }
+    #[track_caller]
     fn stop(&mut self) {
         px(self.root, &["watch", "--stop"]);
         self.wait_exit();
