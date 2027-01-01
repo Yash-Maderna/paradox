@@ -363,8 +363,10 @@ impl LoopStore {
     fn cache(&self, path: &str) -> Result<Option<(i64, u64, String)>> {
         Ok(self
             .index
-            .query_row(
+            .prepare_cached(
                 "SELECT mtime_ns,size,last_hash FROM stat_cache WHERE worktree=?1 AND path=?2",
+            )?
+            .query_row(
                 params![self.repo.worktree, path],
                 |r| Ok((r.get(0)?, sql_size(r, 1)?, r.get(2)?)),
             )
