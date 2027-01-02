@@ -371,6 +371,7 @@ for (const saving of [false, true]) test(`files and the Commit button are in vie
         expect(await page.locator('.commit-form .checkbox > span').evaluate(element => element.getBoundingClientRect().height), `${where}, amend`).toBeLessThan(24)
         await message.fill(Array.from({ length: 30 }, (_, line) => `line ${line} of a long message that says much more than it has to say`).join('\n'))
         expect(await inView(), `${where}, long message`).toBe(true)
+        expect(await filesInView(), `${where}, files with a long message`).toBeGreaterThanOrEqual(1)
         if (height < 781) {
           const info = page.getByRole('button', { name: 'What is committed' })
           await info.focus()
