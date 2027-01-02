@@ -14,5 +14,5 @@ jobs:
       - shell: bash
         run: |
           cargo test -p paradox-cli --test watch --no-run
-          for n in $(seq 6); do echo "ALONE $n"; cargo test -q -p paradox-cli --test watch held_back -- --nocapture 2>&1 | grep -aE "WROTE|KEPT|ALL|LOG|^test result" || true; done
-          for n in $(seq 8); do echo "TOGETHER $n"; cargo test -q -p paradox-cli --test watch -- --nocapture 2>&1 | grep -aE "WROTE|KEPT|ALL|LOG|^test result" || true; done
+          for n in $(seq 6); do echo "ALONE $n"; timeout 200 cargo test -q -p paradox-cli --test watch held_back -- --nocapture 2>&1 | grep -aE "WROTE|KEPT|ALL|LOG|^test result" || true; done
+          for n in $(seq 6); do echo "TOGETHER $n"; timeout 200 cargo test -q -p paradox-cli --test watch -- --nocapture 2>&1 | grep -aE "WROTE|KEPT|ALL|LOG|^test result" || true; done

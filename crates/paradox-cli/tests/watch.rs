@@ -544,6 +544,7 @@ fn a_save_right_after_a_bulk_change_is_not_held_back() {
         let (at, rest) = line.split_once(' ').unwrap();
         println!("LOG {} {rest}", at.parse::<i64>().unwrap_or(0) - zero);
     }
+    drop(s);
     for text in ["one\n", "two\n"] {
         assert!(has_copy(root, "src/0.ts", text.as_bytes()), "{text}");
     }
