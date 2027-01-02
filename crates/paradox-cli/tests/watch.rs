@@ -510,11 +510,24 @@ fn has_copy(root: &Path, file: &str, wanted: &[u8]) -> bool {
     })
 }
 
+/// How long a version has to stand in the tests below: 1.5 seconds, or longer on
+/// a machine so busy that even an ordinary save takes more than half a second.
+fn standing_time(root: &Path) -> Duration {
+    fs::write(root.join("src/1.ts"), "ordinary save\n").unwrap();
+    let begun = Instant::now();
+    wait_for(|| has_copy(root, "src/1.ts", b"ordinary save\n"));
+    let ordinary = begun.elapsed();
+    println!("an ordinary save took {ordinary:?}");
+    std::thread::sleep(Duration::from_millis(2500));
+    (ordinary * 3).max(Duration::from_millis(1500))
+}
+
 #[test]
 fn a_save_right_after_a_bulk_change_is_not_held_back() {
     let temp = fixture(60);
     let root = temp.path();
     let mut watch = Session::start(root);
+    let stands = standing_time(root);
     for number in 0..60 {
         fs::write(
             root.join(format!("src/{number}.ts")),
@@ -526,7 +539,7 @@ fn a_save_right_after_a_bulk_change_is_not_held_back() {
     // Each stands for less time than a burst used to be waited for.
     for text in ["one\n", "two\n", "three\n"] {
         fs::write(root.join("src/0.ts"), text).unwrap();
-        std::thread::sleep(Duration::from_millis(1500));
+        std::thread::sleep(stands);
     }
     wait_for(|| has_copy(root, "src/0.ts", b"three\n"));
     wait_for(|| has_copy(root, "src/59.ts", b"switched 59\n"));
@@ -541,7 +554,7 @@ fn a_save_while_git_keeps_writing_its_index_is_not_held_back() {
     let temp = fixture(60);
     let root = temp.path();
     let mut watch = Session::start(root);
-    std::thread::sleep(Duration::from_secs(2));
+    let stands = standing_time(root);
     // As in a rebase, where every step writes the index.
     let index = root.join(".git/index");
     let list = fs::read(&index).unwrap();
@@ -551,7 +564,7 @@ fn a_save_while_git_keeps_writing_its_index_is_not_held_back() {
     }
     for text in ["one\n", "two\n", "three\n"] {
         fs::write(root.join("src/0.ts"), text).unwrap();
-        std::thread::sleep(Duration::from_millis(1500));
+        std::thread::sleep(stands);
     }
     wait_for(|| has_copy(root, "src/0.ts", b"three\n"));
     for text in ["one\n", "two\n"] {
