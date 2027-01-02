@@ -19,10 +19,13 @@ git rev-parse --git-path hooks
 
 - `paradox` is not found: go to **Install**.
 - The second command prints the folder of the Git hooks. There is no file `pre-commit`
-  in it, or it does not mention paradox: Paradox is not set up here. Look with
-  `git rev-parse --git-common-dir` whether that folder holds a folder `paradox`. If it
-  does, Paradox was here before and was probably taken out on purpose. Say so and ask
-  whether the user wants it back. In both cases go to **Set up** only after a yes.
+  in it, or it does not mention paradox: look into the folder `paradox` inside the one
+  that `git rev-parse --git-common-dir` prints.
+  - It holds a file `setup-*.json`: Paradox is set up, but this project shares its
+    hooks. Go to **Before you edit**, and commit with `paradox commit` only.
+  - There are saved versions but no such file: it was used here and may have been taken
+    out on purpose. Say so and go to **Set up** only if the user wants it back.
+  - There is no such folder: go to **Set up**.
 - The second command fails: this is not a Git project. Ask before creating one.
 - Both are fine: go to **Before you edit**.
 

@@ -82,7 +82,6 @@ Put it on your PATH before you run `paradox init`: the editor and Claude Code ca
 ## What's next
 
 - One timeline for all files in the browser
-- Final hardening and a first full release
 
 ## Read more
 

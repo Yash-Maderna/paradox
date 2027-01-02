@@ -462,7 +462,11 @@ fn the_first_version_is_compared_with_the_commit_it_was_made_on() {
         let row = list.lines().nth(1 + number).unwrap();
         row.split_whitespace().skip(5).collect::<Vec<_>>().join(" ")
     };
-    assert_eq!((what(1), what(2)), ("+1 -0".into(), "+1 -1".into()), "{list}");
+    assert_eq!(
+        (what(1), what(2)),
+        ("+1 -0".into(), "+1 -1".into()),
+        "{list}"
+    );
     // A file that no commit has is new as a whole.
     fs::write(path.join("new.ts"), "a\nb\n").unwrap();
     git(path, &["add", "new.ts"]);
@@ -493,7 +497,10 @@ fn going_back_says_to_which_version() {
     assert_eq!(rows.len(), 3, "{list}");
     assert_eq!(rows[0], "a committed version", "{list}");
     assert_eq!(rows[2], format!("version {first}"), "{list}");
-    assert!(rows[1].starts_with("version ") && rows[1] != rows[2], "{list}");
+    assert!(
+        rows[1].starts_with("version ") && rows[1] != rows[2],
+        "{list}"
+    );
 }
 
 #[test]
@@ -515,7 +522,39 @@ fn what_people_read_speaks_of_versions() {
         format!("Version {first} pinned")
     );
     let compared = success(path, &["compare", "a.ts", &number, "HEAD"]);
-    assert!(compared.contains(&format!("(version {first})")), "{compared}");
+    assert!(
+        compared.contains(&format!("(version {first})")),
+        "{compared}"
+    );
     let help = success(path, &["--help"]);
     assert!(!help.contains("A loop is"), "{help}");
+}
+
+#[test]
+fn the_name_in_the_list_also_finds_the_version() {
+    let root = fixture();
+    let path = root.path();
+    fs::write(path.join("a.ts"), "one\ntwo\nthree\n").unwrap();
+    git(path, &["commit", "-qam", "three lines"]);
+    save(path, b"one\nTWO\nthree\n");
+    success(path, &["rewind", "a.ts", "+1 -1"]);
+    save(path, b"one\nTWO\nTHREE\n");
+    let unclear = paradox(path, &["rewind", "a.ts", "+1 -1"]);
+    assert!(!unclear.status.success(), "two rows have this name");
+}
+
+#[test]
+fn other_line_endings_and_filters_do_not_confuse_the_first_version() {
+    let root = fixture();
+    let path = root.path();
+    git(path, &["config", "core.autocrlf", "true"]);
+    fs::write(path.join("a.ts"), "one\ntwo\nthree\n").unwrap();
+    git(path, &["commit", "-qam", "three lines"]);
+    save(path, b"one\nTWO\nthree\n");
+    assert!(success(path, &["loops", "a.ts"]).contains("+1 -1"));
+    // Listing runs no filter of the project.
+    fs::write(path.join(".gitattributes"), "a.ts filter=loud\n").unwrap();
+    git(path, &["config", "filter.loud.smudge", "touch ran; cat"]);
+    assert!(success(path, &["loops", "a.ts"]).contains("+3 -0"));
+    assert!(!path.join("ran").exists());
 }
