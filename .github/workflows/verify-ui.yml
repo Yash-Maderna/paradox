@@ -26,7 +26,7 @@ jobs:
   page:
     strategy:
       fail-fast: false
-      matrix: { os: [ubuntu-latest, windows-latest, macos-15-intel] }
+      matrix: { os: [ubuntu-latest, windows-latest, macos-15-intel, macos-14, macos-15, macos-26] }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults: { run: { shell: bash } }
@@ -39,6 +39,10 @@ jobs:
       - run: cargo build -q --release --locked -p paradox-cli && mkdir bin && cp target/release/paradox* bin/
       - run: cargo test --locked -p paradox-cli --test history --test break_saves
         if: always()
+      - run: cargo test --workspace --locked --features paradox-cli/fault-injection --no-fail-fast
+        if: always() && runner.os == 'macOS'
+      - run: python3 scripts/test_terminal.py bin/paradox && python3 scripts/test_timeline_terminal.py bin/paradox
+        if: always() && runner.os == 'macOS'
       - run: npx playwright install --with-deps chromium
         working-directory: frontend
       - run: |
@@ -46,7 +50,7 @@ jobs:
           PARADOX_BIN="$GITHUB_WORKSPACE/bin/paradox$x" PLAYWRIGHT_CHANNEL=chromium npm run test:e2e
         working-directory: frontend
       - name: Version 1, with its own tests and with the new ones
-        if: always()
+        if: always() && runner.os == 'Linux'
         run: |
           x=; [ "$RUNNER_OS" = Windows ] && x=.exe
           cp frontend/e2e/workspace.spec.ts new.ts; git checkout -q origin/version-1 -- crates frontend/src frontend/e2e; (cd frontend && npm run build); cargo build -q --release --locked -p paradox-cli; cp target/release/paradox$x bin/old$x

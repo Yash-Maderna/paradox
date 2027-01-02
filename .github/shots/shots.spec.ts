@@ -40,8 +40,12 @@ for (const [name, binary] of [['now', process.env.OLD!], ['after', process.env.N
       }
     }
   }
-  await page.setViewportSize({ width: 1280, height: 640 }); await page.getByLabel('Commit message').fill('Show the right total\n\nThe total left out the last item when the cart\nwas opened twice, so the price was too low.\nIt is counted once now.')
-  await top(); await shot(page, 'long')
-  run(binary, 'watch', '--stop')
+  run(binary, 'watch', '--stop'); await page.waitForTimeout(3000); await page.reload(); await page.getByRole('button', { name: /^Changes/ }).click(); await page.locator('.file-name').filter({ hasText: 'src/cart.ts' }).click(); await page.waitForTimeout(3000)
+  for (const theme of ['dark', 'light']) {
+    const other = page.getByRole('button', { name: `Switch to ${theme} theme` }); if (await other.count()) await other.click()
+    for (const [width, height] of [[1280, 640], [900, 420], [700, 600]]) {
+      await page.setViewportSize({ width, height }); await page.getByLabel('Commit message').fill('Show the right total\n\nThe total left out the last item when the cart\nwas opened twice, so the price was too low.\nIt is counted once now.\nAnd more lines.\nAnd more.'); await top(); await shot(page, `long-${theme}-${width}x${height}`)
+    }
+  }
   child.kill()
 })
