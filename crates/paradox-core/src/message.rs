@@ -222,7 +222,11 @@ fn suspicious(path: &Path, line: &[u8]) -> bool {
             let rest = &line[form.len()..];
             rest.starts_with(char::is_whitespace)
                 && rest.trim_start().starts_with(char::is_alphabetic)
-                && !content(path, if form == "-->" { "--" } else { form }, rest.trim_start())
+                && !content(
+                    path,
+                    if form == "-->" { "--" } else { form },
+                    rest.trim_start(),
+                )
         })
 }
 
