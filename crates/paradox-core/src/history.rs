@@ -91,16 +91,15 @@ pub fn absolute_time(ts: i64) -> String {
         .unwrap_or_else(|| format!("{ts} ms Unix"))
 }
 
-pub fn relative_time(ts: i64) -> String {
+/// How long ago, for a column that is headed so.
+pub fn age(ts: i64) -> String {
     let seconds = (Utc::now().timestamp_millis().saturating_sub(ts) / 1000).max(0);
-    if seconds < 60 {
-        format!("{seconds}s ago")
-    } else if seconds < 3600 {
-        format!("{}m ago", seconds / 60)
-    } else if seconds < 86400 {
-        format!("{}h ago", seconds / 3600)
-    } else {
-        format!("{}d ago", seconds / 86400)
+    match seconds {
+        0..60 => format!("{seconds} sec"),
+        60..3600 => format!("{} min", seconds / 60),
+        3600..86400 => format!("{} h", seconds / 3600),
+        86400..172_800 => "1 day".into(),
+        _ => format!("{} days", seconds / 86400),
     }
 }
 
