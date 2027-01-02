@@ -308,3 +308,106 @@ fn naming_a_folder_copies_only_what_changed() {
     assert_eq!(store(root).loops("src/a.ts").unwrap().len(), 1);
     assert!(store(root).loops("src/b.ts").unwrap().is_empty());
 }
+
+#[test]
+fn what_is_never_saved_is_named() {
+    let root = started(&[
+        ("big.sql", "1\n"),
+        ("picture.bin", "1\n"),
+        (".env", "a=1\n"),
+        ("quiet.bin", "\0\n"),
+    ]);
+    let root = root.path();
+    let inner = root.join("mod");
+    fs::create_dir(&inner).unwrap();
+    git(&inner, &["init", "-q", "--initial-branch=main"]);
+    fs::write(inner.join("a.ts"), "base\n").unwrap();
+    git(&inner, &["add", "-A"]);
+    git(&inner, &["commit", "-qm", "start"]);
+    git(root, &["add", "mod"]);
+    git(root, &["commit", "-qm", "inner"]);
+    fs::write(root.join("big.sql"), "x\n".repeat(1_200_000)).unwrap();
+    fs::write(root.join("picture.bin"), "a\0b").unwrap();
+    fs::write(root.join(".env"), "a=2\n").unwrap();
+    for args in [&["loop"][..], &["loop", "."]] {
+        let said = errors(&px(root, args));
+        for line in [
+            "larger than 2048 KB: big.sql",
+            "not text: picture.bin",
+            "passwords or keys: .env",
+            "inside another project; run Paradox in there: mod",
+        ] {
+            assert!(said.contains(line), "{line}\n{said}");
+        }
+        assert!(!said.contains("quiet.bin"), "{said}");
+    }
+    ok(px(&inner, &["loop"]));
+    assert!(!errors(&px(root, &["loop"])).contains("mod"));
+}
+
+#[test]
+fn changes_that_a_filter_takes_out_are_saved() {
+    let root = started(&[(".gitattributes", "*.nb filter=noise\n")]);
+    let root = root.path();
+    git(root, &["config", "filter.noise.clean", "sed /^#out/d"]);
+    fs::write(root.join("a.nb"), "base\n").unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "notebook"]);
+    ok(px(root, &["loop"]));
+    fs::write(root.join("a.nb"), "base\n#out precious\n").unwrap();
+    ok(px(root, &["loop"]));
+    assert_eq!(text(root, "a.nb"), "base\n#out precious\n");
+}
+
+#[test]
+fn a_commit_without_copies_says_so() {
+    let root = started(&[("a.ts", "base\n")]);
+    let root = root.path();
+    ok(px(root, &["loop"]));
+    fs::write(
+        root.join(".git/paradox/index.sqlite3"),
+        "broken".repeat(900),
+    )
+    .unwrap();
+    fs::write(root.join("a.ts"), "next\n").unwrap();
+    let done = px(root, &["commit", "-m", "next"]);
+    assert!(
+        errors(&done).contains("no copies could be kept"),
+        "{}",
+        errors(&done)
+    );
+    ok(done);
+}
+
+#[test]
+fn many_changed_files_are_all_kept_by_one_look() {
+    let root = started(&[]);
+    let root = root.path();
+    for number in 0..600 {
+        fs::write(root.join(format!("{number}.ts")), "base\n").unwrap();
+    }
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "many"]);
+    ok(px(root, &["loop"]));
+    for number in 0..600 {
+        fs::write(root.join(format!("{number}.ts")), format!("new {number}\n")).unwrap();
+    }
+    let start = std::time::Instant::now();
+    ok(px(root, &["loop"]));
+    println!("600 changed files: {:?}", start.elapsed());
+    for number in [0, 1, 299, 599] {
+        let name = format!("{number}.ts");
+        assert_eq!(text(root, &name), format!("new {number}\n"));
+    }
+}
+
+#[test]
+fn an_empty_list_says_why_and_a_deletion_is_called_so() {
+    let root = started(&[("a.ts", "base\n")]);
+    let root = root.path();
+    fs::write(root.join("new.ts"), "text\n").unwrap();
+    assert!(errors(&px(root, &["loops", "new.ts"])).contains("paradox track new.ts"));
+    assert_eq!(errors(&px(root, &["loops", "a.ts"])), "");
+    assert!(errors(&px(root, &["rewind", "b.ts", "1"])).contains("there is no file"));
+    assert!(errors(&px(root, &["watch", "--status"])).contains("watch --background"));
+}

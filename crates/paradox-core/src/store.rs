@@ -41,6 +41,8 @@ pub struct CaptureReport {
     pub missed: Vec<String>,
     /// What went wrong with each of them.
     pub reasons: Vec<(String, String)>,
+    /// Files that were passed over on purpose, such as very large ones.
+    pub left: Vec<String>,
 }
 
 pub struct WatchCapture {
@@ -231,9 +233,9 @@ impl LoopStore {
         if !existing {
             index.execute_batch("PRAGMA application_id=1347961905;")?;
         }
+        index.execute_batch(SAFE)?;
         index.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
-            CREATE TABLE IF NOT EXISTS schema_version(version INTEGER NOT NULL);",
+            "CREATE TABLE IF NOT EXISTS schema_version(version INTEGER NOT NULL);",
         )?;
         let version: Option<i64> = index
             .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
@@ -655,7 +657,7 @@ impl LoopStore {
                             && !bytes.iter().take(8192).any(|byte| *byte == 0)
                         {
                             let hash = blake3::hash(&bytes).to_hex().to_string();
-                            if let Ok(size) = blobs.put(&hash, &bytes)
+                            if let Ok(size) = blobs.write(&hash, &bytes, false)
                                 && let Ok(mut fresh) = fresh.lock()
                             {
                                 fresh.insert(hash, size);
@@ -665,7 +667,13 @@ impl LoopStore {
                 });
             }
         });
-        self.fresh = fresh.into_inner().unwrap_or_default();
+        // Only what is surely on the disk may be named in the list.
+        match self.blobs.settle() {
+            Ok(()) => self.fresh = fresh.into_inner().unwrap_or_default(),
+            Err(error) => self.log(&format!(
+                "waiting for the disk failed, saving one by one: {error:#}"
+            )),
+        }
     }
 
     fn capture_files(
@@ -761,18 +769,34 @@ impl LoopStore {
         } else {
             HashSet::new()
         };
-        if !all && tracked.len() > 1 {
+        if tracked.len() > 1 {
             let mut changed = Vec::new();
             for (path, meta) in tracked.iter().zip(&metadata) {
-                if let Ok(Some(meta)) = meta
-                    && meta.len() <= self.config.size_limit_bytes
-                    && !self.denied(path)
-                    && self.cache(path)?.map(|seen| (seen.0, seen.1)) != Some(stamp(meta)?)
+                let Ok(Some(meta)) = meta else { continue };
+                let seen = match &cache_map {
+                    Some(map) => map.get(path).cloned(),
+                    None => self.cache(path)?,
+                };
+                if meta.len() > self.config.size_limit_bytes
+                    || self.denied(path)
+                    || seen.as_ref().map(|seen| (seen.0, seen.1)) == Some(stamp(meta)?)
                 {
-                    changed.push((path.clone(), meta.clone()));
+                    continue;
                 }
+                if all && seen.is_none_or(|seen| seen.2.is_empty()) {
+                    if dirty.is_none() {
+                        dirty = Some(self.dirty()?);
+                    }
+                    if dirty.as_ref().is_some_and(|set| !set.contains(path)) {
+                        continue;
+                    }
+                }
+                changed.push((path.clone(), meta.clone()));
             }
-            self.write_ahead(&changed);
+            // Measured: on Windows a look at everything gains nothing from it.
+            if changed.len() > 1 && !(all && cfg!(windows)) {
+                self.write_ahead(&changed);
+            }
         }
         for (path, meta) in tracked.into_iter().zip(metadata) {
             if matches!(meta, Ok(None)) && left_out.contains(&path) {
@@ -802,6 +826,9 @@ impl LoopStore {
                     report.saved += usize::from(saved);
                     report.hashed += usize::from(hashed);
                     report.skipped += usize::from(skipped);
+                    if skipped {
+                        report.left.push(path.clone());
+                    }
                     report.unchanged += usize::from(!saved && !skipped);
                 }
                 Err(error) => {
@@ -828,8 +855,16 @@ impl LoopStore {
         }
         // Bound the WAL after each short-lived command. Blob bytes are durable
         // before references are committed; orphan cleanup can always run later.
-        self.index
-            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        let busy: i64 = self
+            .index
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        if busy != 0 {
+            // Somebody reads the list, so it stays in its journal for now.
+            fs::OpenOptions::new()
+                .write(true)
+                .open(self.repo.store.join("index.sqlite3-wal"))?
+                .sync_all()?;
+        }
         if profile {
             eprintln!("capture profile: durable {:?}", started.elapsed());
         }
@@ -1280,6 +1315,20 @@ impl LoopStore {
 
     pub fn log(&self, message: &str) {
         log_at(&self.repo.store, message);
+    }
+}
+
+/// The list is on the disk before anything relies on it. On macOS only
+/// `fullfsync` waits for the drive itself; elsewhere it changes nothing.
+pub(crate) const SAFE: &str = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+    PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON; PRAGMA foreign_keys=ON;";
+
+/// A commit goes on when no copies could be made before it, but not silently.
+/// That another command is busy for a moment is no news.
+pub fn tell_unkept(root: &Path, error: &anyhow::Error) {
+    log_at(root, &format!("fallback scan: {error:#}"));
+    if !format!("{error:#}").contains("is busy") {
+        eprintln!("paradox: no copies could be kept before this commit: {error:#}");
     }
 }
 

@@ -12,7 +12,7 @@ fn open_soon(repo: Repo) -> Result<LoopStore> {
 fn capture(repo: Repo) {
     let log = repo.store.clone();
     if let Err(error) = open_soon(repo).and_then(|mut s| s.capture(&[]).map(|_| ())) {
-        paradox_core::store::log_at(&log, &format!("fallback scan: {error:#}"));
+        paradox_core::store::tell_unkept(&log, &error);
     }
 }
 fn purge(globals: &[OsString]) {
@@ -208,11 +208,17 @@ pub fn init(args: &[OsString], index: usize) -> Result<i32> {
     }
     let repo = Repo::discover(&globals)?;
     if uninstall {
+        let watched = paradox_core::watch::status(&repo).is_ok_and(|state| state.is_some());
         if !paradox_core::setup::uninstall(repo)? {
             println!("Paradox was only partly removed; see the notes above. Loops retained.");
             return Ok(1);
         }
-        println!("Paradox hooks and owned editor/AI entries removed; loops retained.");
+        println!(
+            "Paradox's hooks and its editor and AI settings are removed. Saved versions stay in .git/paradox."
+        );
+        if watched {
+            println!("The watcher still runs. To stop it: paradox watch --stop");
+        }
     } else {
         let files = [
             ".vscode/settings.json",
@@ -238,7 +244,10 @@ pub fn init(args: &[OsString], index: usize) -> Result<i32> {
             .map(|((name, _), _)| *name)
             .collect();
         if !changed.is_empty() {
-            println!("Written in your project: {}", changed.join(", "));
+            println!(
+                "Written in your project: {}. These are settings; commit them or leave them out",
+                changed.join(", ")
+            );
         }
         if created {
             println!("Git tracks no files here yet. To start: paradox commit -m \"start\"");

@@ -99,6 +99,30 @@ fn detach() -> Result<()> {
     Ok(())
 }
 
+/// Changed files that get no copy, and with `all` those that should have one.
+fn gaps(repo: &Repo, all: bool) -> String {
+    let look = || -> Result<Vec<String>> {
+        let store = LoopStore::try_open(repo.clone(), std::time::Duration::from_secs(3))?
+            .context("the store is busy")?;
+        let mut lines = store.gaps(None)?;
+        let missed = if all {
+            paradox_core::ui_loops::missed(&store)?
+        } else {
+            0
+        };
+        if missed > 0 {
+            lines.push(format!(
+                "{missed} changed files have no copy yet; `paradox loop` saves them"
+            ));
+        }
+        Ok(lines)
+    };
+    match look() {
+        Ok(lines) => lines.iter().map(|line| format!("\n{line}")).collect(),
+        Err(error) => format!("\ncould not look for files that are not saved: {error:#}"),
+    }
+}
+
 /// Never let a partial watch look like a complete one.
 fn uncovered(state: &paradox_core::watch::Status) -> String {
     let skipped = if state.skipped == 0 {
@@ -136,16 +160,20 @@ pub fn run(args: &[OsString], index: usize) -> Result<i32> {
                 state.root.display()
             ),
             Some(state) => println!(
-                "running pid={} uptime_seconds={} loops_created={}{}",
+                "running pid={} uptime_seconds={} loops_created={}{}{}",
                 state.pid,
                 paradox_core::store::now()?
                     .saturating_sub(state.started_ms)
                     .max(0)
                     / 1000,
                 state.loops_created,
-                uncovered(&state)
+                uncovered(&state),
+                gaps(&repo, true)
             ),
-            None => println!("not running"),
+            None => {
+                println!("not running");
+                eprintln!("To start it: paradox watch --background");
+            }
         }
         return Ok(0);
     }
@@ -217,10 +245,11 @@ pub fn run(args: &[OsString], index: usize) -> Result<i32> {
             format!("stops after {} min idle", state.idle_minutes)
         };
         println!(
-            "Paradox watching {} tracked files; {idle_notice}; background pid={}; use paradox watch --stop{}",
+            "Paradox watching {} tracked files; {idle_notice}; background pid={}; use paradox watch --stop{}{}",
             state.tracked_files,
             state.pid,
-            uncovered(&state)
+            uncovered(&state),
+            gaps(&repo, false)
         );
         return Ok(0);
     }

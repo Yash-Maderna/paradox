@@ -174,7 +174,7 @@ fn batch_preview_requires_confirmation_and_yes_restores_each_file() {
     drop(store);
     let output = paradox(root.path(), &["rewind", "--at", "00:00"]);
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Dry run: 2 file(s)"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("changes 2 file(s)"));
     assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"new a\n");
     assert_eq!(fs::read(root.path().join("b.ts")).unwrap(), b"new b\n");
     let output = success(root.path(), &["rewind", "--at", "00:00", "--yes"]);

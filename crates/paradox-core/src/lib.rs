@@ -3,6 +3,7 @@ pub mod address;
 pub mod blob;
 pub mod commit;
 pub mod config;
+mod gaps;
 pub mod git;
 pub mod git_safety;
 pub mod history;

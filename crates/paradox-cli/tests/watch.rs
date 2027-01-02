@@ -1203,3 +1203,19 @@ fn files_that_git_itself_changed_before_the_start_are_no_changes() {
     assert_eq!(count(root), before + 1);
     watch.stop();
 }
+
+#[test]
+fn status_names_changed_files_that_are_never_saved() {
+    let temp = fixture(1);
+    let root = temp.path();
+    fs::write(root.join("big.sql"), "1\n").unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "big"]);
+    let mut watch = Session::start(root);
+    let said = px(root, &["watch", "--status"]);
+    assert!(!said.contains("not saved"), "{said}");
+    fs::write(root.join("big.sql"), "x\n".repeat(1_200_000)).unwrap();
+    let said = px(root, &["watch", "--status"]);
+    assert!(said.contains("larger than 2048 KB: big.sql"), "{said}");
+    watch.stop();
+}
