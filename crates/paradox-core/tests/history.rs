@@ -860,14 +860,21 @@ fn going_back_by_time_knows_what_an_earlier_rewind_put_back() {
     let root = fixture();
     let mut store = open(root.path());
     let good = save(&mut store, "a.ts", b"good\n");
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+    // Moved back by hand, so that a slow machine cannot change the answer.
+    let back = |store: &LoopStore| {
+        store
+            .index
+            .execute("UPDATE loops SET ts=ts-60000", [])
+            .unwrap();
+    };
+    back(&store);
     save(&mut store, "a.ts", b"bad\n");
     store
         .rewind_file(Path::new("a.ts"), &good.to_string())
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(3000));
+    back(&store);
     save(&mut store, "a.ts", b"later\n");
-    store.rewind_file(Path::new("a.ts"), "2s").unwrap();
+    store.rewind_file(Path::new("a.ts"), "30s").unwrap();
     assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"good\n");
     store.rewind_file(Path::new("a.ts"), "HEAD").unwrap();
     store.rewind_file(Path::new("a.ts"), "0s").ok();
@@ -1097,11 +1104,13 @@ fn saving_the_same_text_again_after_a_rewind_is_remembered() {
     store
         .rewind_file(Path::new("a.ts"), &first.to_string())
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(50));
     save(&mut store, "a.ts", b"v3\n");
-    std::thread::sleep(std::time::Duration::from_millis(2000));
+    store
+        .index
+        .execute("UPDATE loops SET ts=ts-60000", [])
+        .unwrap();
     save(&mut store, "a.ts", b"v4\n");
-    store.rewind_file(Path::new("a.ts"), "1s").unwrap();
+    store.rewind_file(Path::new("a.ts"), "30s").unwrap();
     assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"v3\n");
 }
 
