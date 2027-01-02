@@ -511,6 +511,35 @@ fn has_copy(root: &Path, file: &str, wanted: &[u8]) -> bool {
 }
 
 #[test]
+fn a_save_right_after_a_bulk_change_is_not_held_back() {
+    let temp = fixture(60);
+    let root = temp.path();
+    let mut watch = Session::start(root);
+    for number in 0..60 {
+        fs::write(
+            root.join(format!("src/{number}.ts")),
+            format!("switched {number}\n"),
+        )
+        .unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(700));
+    // Each stands for less time than a burst used to be waited for.
+    for text in ["one\n", "two\n", "three\n"] {
+        fs::write(root.join("src/0.ts"), text).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    wait_for(|| has_copy(root, "src/0.ts", b"three\n"));
+    wait_for(|| has_copy(root, "src/59.ts", b"switched 59\n"));
+    for text in ["one\n", "two\n"] {
+        assert!(
+            has_copy(root, "src/0.ts", text.as_bytes()),
+            "{text}"
+        );
+    }
+    watch.stop();
+}
+
+#[test]
 fn a_file_that_never_rests_does_not_stop_other_saves_after_a_bulk_change() {
     let temp = fixture(60);
     let root = temp.path();

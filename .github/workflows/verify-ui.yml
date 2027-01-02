@@ -1,15 +1,19 @@
-name: Time trial
+name: Old watcher
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   trial:
-    runs-on: windows-latest
-    timeout-minutes: 40
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/frontend
+      - uses: dtolnay/rust-toolchain@stable
       - shell: bash
-        run: |
-          cargo test -p paradox-core --test history --no-run
-          for n in $(seq 12); do cargo test -q -p paradox-core --test history -- --nocapture 2>&1 | grep -aE "AGE|^test result|left:|FAILED" || true; done
+        run: cargo test -p paradox-cli --test watch held_back
