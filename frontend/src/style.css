@@ -60,7 +60,8 @@ nav .count { margin-left: auto; }
 .commit-form > button { flex-shrink: 0; }
 .commit-fields { display: grid; gap: 10px; min-height: 0; margin: -4px; padding: 4px; overflow: auto; }
 .commit-form textarea { min-height: 52px; height: 52px; }
-.commit-fields > label:first-child { font-size: 12px; font-weight: 550; }
+.commit-label > .icon-button { display: none; }
+.commit-label > label { font-size: 12px; font-weight: 550; }
 textarea { width: 100%; resize: vertical; min-height: 85px; max-height: 250px; padding: 11px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--text); font-size: 12px; }
 textarea::placeholder { color: var(--muted); }
 .checkbox { display: flex; gap: 8px; align-items: center; font-size: 12px; }
@@ -219,4 +220,22 @@ dialog .toolbar { justify-content: flex-end; }
 @media(max-width: 1050px) { .workspace { grid-template-columns: 160px minmax(0,1fr); } .content { grid-template-columns: 265px minmax(0,1fr); } .content:has(.history-pane) { grid-template-columns: minmax(280px,1fr) minmax(250px,1fr); } .ref-badge { display: none; } }
 @media(max-width: 760px) { .workspace { display: block; height: auto; min-height: 100dvh; overflow: auto; } .sidebar { flex-flow: row wrap; align-items: center; gap: 10px; padding: 12px; border-bottom: 1px solid var(--line); } .brand { font-size: 18px; } .repo-label,.sidebar-note,.version { display: none; } .sidebar nav { order: 1; width: 100%; display: flex; gap: 3px; } .sidebar nav button { flex: 1 0 auto; justify-content: center; gap: 5px; padding: 6px 3px; font-size: 12px; } .sidebar nav .count { margin-left: 0; } .guard { flex: 1; min-width: 200px; margin: 0; padding: 8px 10px; gap: 2px; } .history-pane { min-width: 0; } .main { min-height: calc(100dvh - 60px); } .topbar { min-height: 55px; padding: 10px 15px; } .content,.content:has(.history-pane) { display: flex; flex-direction: column; overflow: visible; } .files-pane { border-right: none; border-bottom: 1px solid var(--line); max-height: 50dvh; } .viewer { min-height: 450px; } .code-diff { height: 400px; flex: auto; } .history-pane { min-height: 450px; height: 55dvh; border-right: none; } .commit-detail { min-height: 200px; overflow: visible; } .selection-panel { max-height: 350px; } .command-log { margin-top: auto; } }
 @media(max-width: 760px) { .files-pane.changes-pane { max-height: none; } .changes-files { flex: none; max-height: 34dvh; } .commit-form { position: sticky; bottom: 0; z-index: 2; max-height: 60dvh; background: var(--bg); } .changes-pane { overflow: visible; } .workspace { overflow: visible; overflow-x: clip; } :root:has(.changes-pane) { scroll-padding-bottom: 260px; } }
-@media(max-height: 480px) { .commit-form { gap: 8px; padding: 10px 18px; } .changes-pane > .pane-heading { min-height: 0; padding: 8px 20px; } }
+/* In low windows the files come first: the message is one line and grows, its note is behind the "i". */
+@media(max-height: 780px) {
+  .changes-pane > .pane-heading { min-height: 0; padding: 9px 18px; }
+  .changes-pane > .pane-heading > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
+  .changes-files .file-list { padding: 7px 9px 4px; }
+  .changes-files .file-list > header { margin-bottom: 3px; }
+  .changes-files .file-name { min-height: 29px; padding-block: 4px; }
+  .commit-form { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 7px 12px; padding: 8px 18px 0; overflow: auto; }
+  .commit-fields { display: contents; }
+  .commit-label, .commit-form textarea, .commit-fields > p { grid-column: 1 / -1; }
+  .commit-label { display: flex; align-items: center; justify-content: space-between; }
+  .commit-label > .icon-button { display: inline-flex; width: 22px; min-width: 22px; min-height: 22px; padding: 3px; color: var(--muted); }
+  .commit-fields > p:not(.open) { display: none; }
+  .commit-form textarea { min-height: 34px; height: 52px; max-height: min(96px,18dvh); padding: 7px 10px; line-height: 1.5; resize: none; }
+  .commit-form .checkbox, .commit-form > button { position: sticky; bottom: 0; margin-bottom: 10px; }
+  .commit-form .checkbox { align-self: stretch; background: var(--bg); }
+}
+@media(max-height: 780px) { @supports(field-sizing: content) { .commit-form textarea { field-sizing: content; height: auto; } } }
+@media(max-width: 760px) and (max-height: 780px) { :root:has(.changes-pane) { scroll-padding-bottom: 140px; } }
