@@ -55,7 +55,9 @@ is needed before `paradox` is found, use the printed full path until then, and a
 the user to run the line the script printed: editors and Claude Code call `paradox`
 by its name, and save nothing until they find it. Some terminals do not read the
 file named in that line. The program is normally `~/.local/bin/paradox`, on Windows
-`%LOCALAPPDATA%\Programs\Paradox\paradox.exe`. If the script stops, show the user its message. Do not work around a failed check.
+`%LOCALAPPDATA%\Programs\Paradox\paradox.exe`. If you are not allowed
+to run the script, give the user the lines above to run themselves. If it stops, show
+the user its message. Do not work around a failed check.
 
 ## 3. Set up a project
 
@@ -94,9 +96,9 @@ After creating a file, run `paradox track <file>`. New files are not covered bef
 that. Never track files that hold passwords or keys.
 
 You may put a short note on the first line of a file you edit, for example
-`//> fix the total` (`#>` in Python or shell, `/*> ... */` in CSS, `<!--> ... -->` in
-HTML). It becomes the name of that version, and Paradox keeps it out of commits.
-Do not add one to JSON or to a kind of file not named here: it would be committed.
+`//> fix the total` (`#>` in Python or shell, `/*> ... */` in CSS). It becomes the name
+of that version, and Paradox keeps it out of commits. Do not add one to HTML, where a
+browser shows it on the page, or to JSON or a kind of file not named here.
 
 ## 5. Go back
 

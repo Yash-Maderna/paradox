@@ -598,7 +598,7 @@ fn batch_rewind_above_soft_cap_keeps_durable_undo_and_user_pins() {
     assert_eq!(fs::read(root.path().join("b.ts")).unwrap(), noisy_text(1));
     assert!(store.bytes().unwrap() > store.config.store_cap_bytes);
     let log = fs::read_to_string(store.repo.store.join("log")).unwrap();
-    assert!(log.contains("Storage cap cannot be met"), "{log}");
+    assert!(log.contains("The storage limit cannot be met"), "{log}");
     drop(store);
 
     // Reopening proves that every displaced working version was persisted,
