@@ -564,7 +564,7 @@ pub fn note_warning(repo: &Repo) -> Result<Option<String>> {
                 .collect();
             let why = match crate::message::right_form(path) {
                 Some(right) => format!(
-                    "Only notes at the very top, written as \"{right}\", are left out, and not with --no-verify."
+                    "Only notes at the very top, written as \"{right}\", are left out, and with --no-verify none are."
                 ),
                 None => "No notes are left out of this kind of file.".to_owned(),
             };
