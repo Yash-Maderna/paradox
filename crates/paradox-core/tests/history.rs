@@ -867,8 +867,34 @@ fn going_back_by_time_knows_what_an_earlier_rewind_put_back() {
         .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(3000));
     save(&mut store, "a.ts", b"later\n");
+    let age = now().unwrap() - store.loops("a.ts").unwrap()[0].ts;
     store.rewind_file(Path::new("a.ts"), "2s").unwrap();
-    assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"good\n");
+    let got = fs::read(root.path().join("a.ts")).unwrap();
+    println!("AGE before asking {age} ms, got {:?}", String::from_utf8_lossy(&got));
+    assert_eq!(got, b"good\n");
+    store.rewind_file(Path::new("a.ts"), "HEAD").unwrap();
+    store.rewind_file(Path::new("a.ts"), "0s").ok();
+    assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"base a\n");
+}
+
+#[test]
+fn slow_going_back_by_time_knows_what_an_earlier_rewind_put_back() {
+    let root = fixture();
+    let mut store = open(root.path());
+    let good = save(&mut store, "a.ts", b"good\n");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    save(&mut store, "a.ts", b"bad\n");
+    store
+        .rewind_file(Path::new("a.ts"), &good.to_string())
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(3000));
+    save(&mut store, "a.ts", b"later\n");
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    let age = now().unwrap() - store.loops("a.ts").unwrap()[0].ts;
+    store.rewind_file(Path::new("a.ts"), "2s").unwrap();
+    let got = fs::read(root.path().join("a.ts")).unwrap();
+    println!("AGE before asking {age} ms, got {:?}", String::from_utf8_lossy(&got));
+    assert_eq!(got, b"good\n");
     store.rewind_file(Path::new("a.ts"), "HEAD").unwrap();
     store.rewind_file(Path::new("a.ts"), "0s").ok();
     assert_eq!(fs::read(root.path().join("a.ts")).unwrap(), b"base a\n");
