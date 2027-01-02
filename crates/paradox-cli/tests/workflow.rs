@@ -318,6 +318,22 @@ fn a_moved_program_does_not_block_git_commit_but_still_keeps_message_lines_out()
 
     ok(commit(true, "//> private note\nbody\n"));
     assert_eq!(committed(), "body\n");
+
+    // A note may also come after the lines that start a script.
+    for text in [
+        "#!/usr/bin/env php\n<?php\n//> private note\nbody\n",
+        "#!/bin/sh\n//> private note\nbody\n",
+    ] {
+        let blocked = commit(false, text);
+        assert!(!blocked.status.success(), "{text}");
+    }
+    // Also when only the note is new. Further down the line is ordinary content.
+    ok(commit(false, "#!/usr/bin/env php\n<?php\nbody\n"));
+    let blocked = commit(false, "#!/usr/bin/env php\n<?php\n//> private note\nbody\n");
+    assert!(!blocked.status.success());
+    let plain = "one\ntwo\n//> three\nbody\n";
+    ok(commit(false, plain));
+    assert_eq!(committed(), plain);
 }
 
 #[test]

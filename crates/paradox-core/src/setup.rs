@@ -146,7 +146,7 @@ fn renamed_shell_hook(previous: &Path) -> Option<(String, PathBuf)> {
 /// A moved program is looked up again. When it is gone the commit goes ahead,
 /// unless a message line that Paradox would have removed is about to be committed.
 const MISSING_BEFORE_COMMIT: &str = r#"if [ ! -x "$paradox_exe" ] && ! paradox_exe=$(command -v paradox); then
-  if git diff --cached --text --unified=0 --no-color --no-ext-diff --no-textconv -- ':(top)' ':(top,exclude,icase)*.json' | LC_ALL=C awk '
+  if git diff --cached --text --unified=3 --no-color --no-ext-diff --no-textconv -- ':(top)' ':(top,exclude,icase)*.json' | LC_ALL=C awk '
     function note(text) {
       sub(/^\357\273\277/, "", text)
       if (text !~ /^(\/\/>|#>|;>|%>|\/\*>|<!-->|--[ \t]*>)[ \t]*[^ \t]/ ) return 0
@@ -156,10 +156,19 @@ const MISSING_BEFORE_COMMIT: &str = r#"if [ ! -x "$paradox_exe" ] && ! paradox_e
       if (file ~ /\.(md|markdown|mdx|html|htm|xhtml|xml|svg|xaml)$/) return text ~ /^<!-->/
       return 1
     }
-    /^diff --git / { line = 0; file = ""; next }
+    # Lines that have to stand before everything else, so a note comes after them.
+    function start(text) {
+      sub(/^\357\273\277/, "", text)
+      return text ~ /^#!/ || (tolower(substr(text, 1, 5)) == "<?php" && text !~ /\?>/)
+    }
+    /^diff --git / { line = 0; top = 1; file = ""; next }
     /^\+\+\+ / && !line { file = tolower($0); sub(/[" \t]+$/, "", file); next }
     /^@@/ { split($3, at, /[+,]/); line = at[2]; next }
-    /^\+/ { if (line && line <= 2 && note(substr($0, 2))) found = 1; line++ }
+    /^[+ ]/ && line {
+      if (/^\+/ && (line <= 2 || line == top) && note(substr($0, 2))) found = 1
+      if (line == top && start(substr($0, 2))) top++
+      line++
+    }
     END { exit !found }'
   then
     echo 'paradox: the program was moved or removed, so its message lines (such as //> note) cannot be taken out. Nothing was committed. Remove those lines, or install Paradox again and run: paradox init' >&2
