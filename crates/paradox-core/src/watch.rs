@@ -848,6 +848,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
     // they are not held back until the whole burst is done.
     let mut late: HashSet<String> = HashSet::new();
     let mut burst_over = false;
+    let mut burst_told = false;
     let mut stopping = false;
     // After an error the files stay pending and are tried again, more slowly.
     let mut failures = 0_u32;
@@ -889,8 +890,11 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
             let file_due = |&(first, last): &(Instant, Instant)| {
                 (last + Duration::from_millis(300)).min(first + Duration::from_secs(5))
             };
+            // Files that could not be read wait for their own next try.
+            let in_burst =
+                |name: &String| bulk && !late.contains(name) && !attempts.contains_key(name);
             let burst_due = bulk.then(|| {
-                let burst = || pending.iter().filter(|(name, _)| !late.contains(*name));
+                let burst = || pending.iter().filter(|(name, _)| in_burst(name));
                 let first = burst().map(|(_, times)| times.0).min().unwrap_or(clock);
                 let last = burst().map(|(_, times)| times.1).max().unwrap_or(clock);
                 (last + Duration::from_secs(1)).min(first + Duration::from_secs(8))
@@ -977,16 +981,22 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
             // debounce. A later bulk threshold reclassifies only our proven
             // insertions, without delaying or merging ordinary settled saves.
             if waiting.is_none() && save_now {
-                let together = bulk && (stopping || burst_due.is_some_and(|due| clock >= due));
-                let eligible: HashSet<_> = pending
+                // What somebody is working on goes first. A burst is then saved in
+                // groups, with a look at what else was saved after each.
+                let own: HashSet<_> = pending
                     .iter()
                     .filter(|(name, times)| {
-                        together
-                            || stopping
-                            || clock >= file_due(times) && (!bulk || late.contains(*name))
+                        stopping || clock >= file_due(times) && (!bulk || late.contains(*name))
                     })
                     .map(|(name, _)| name.clone())
                     .collect();
+                let together = bulk && (stopping || own.is_empty());
+                let eligible: HashSet<_> = if together && !stopping {
+                    let burst = pending.keys().filter(|name| in_burst(name));
+                    burst.take(50).cloned().collect()
+                } else {
+                    own
+                };
                 let mut selected = eligible.clone();
                 // Ignore rules may change without an index update.
                 let mut failed = false;
@@ -996,12 +1006,13 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     failed = true;
                 }
                 let paths: Vec<_> = selected.iter().map(|name| repo.root.join(name)).collect();
-                if together {
+                if together && !burst_told {
+                    burst_told = true;
                     log_at(
                         &repo.store,
                         &format!(
                             "watch bulk operation: {} files; recording bulk change loops",
-                            paths.len()
+                            pending.len()
                         ),
                     );
                 }
@@ -1089,7 +1100,10 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         pending.insert(name, (at, at));
                     }
                 }
-                if together {
+                let more = pending
+                    .keys()
+                    .any(|name| !late.contains(name) && !attempts.contains_key(name));
+                if together && (failed || !more) {
                     if let Err(error) = LoopStore::open(repo.clone())
                         .and_then(|mut store| store.classify_watch_bulk(&bulk_owned, true))
                     {
@@ -1099,9 +1113,10 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     recent.clear();
                     late.clear();
                     burst_over = false;
+                    burst_told = false;
                     bulk = false;
                 }
-                if let Err(error) = persist_status(&repo, &state) {
+                if !bulk && let Err(error) = persist_status(&repo, &state) {
                     log_at(&repo.store, &format!("watch status: {error:#}"));
                 }
                 continue;
