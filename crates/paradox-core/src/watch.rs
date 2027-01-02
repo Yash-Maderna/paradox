@@ -1,4 +1,5 @@
 //! Explicit, session-only native filesystem watching. No polling or service setup.
+macro_rules! tell { ($($x:tt)*) => { eprintln!("T {} {}", now().unwrap_or(0), format!($($x)*)) } }
 use crate::blob::{atomic_write, reject_link};
 use crate::repo::{Loose, Repo, same_place};
 use crate::store::{LoopStore, log_at, now};
@@ -873,6 +874,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
     let mut places: HashMap<PathBuf, PathBuf> = HashMap::new();
     let mut seen_project: Option<Instant> = None;
     let mut reckoned = Instant::now();
+    let mut events = 0_u64;
     let result = (|| -> Result<()> {
         loop {
             let clock = Instant::now();
@@ -940,7 +942,12 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 pending.values().map(file_due).min()
             }
             .map(|due| retry_at.filter(|_| !stopping).map_or(due, |at| due.max(at)));
-            if stopping && quick.is_none() && pending.is_empty() && touched_at.is_none() && refresh_wanted.is_none() {
+            if stopping
+                && quick.is_none()
+                && pending.is_empty()
+                && touched_at.is_none()
+                && refresh_wanted.is_none()
+            {
                 break;
             }
             // First take in what has already arrived, or a burst would be handled
@@ -960,6 +967,8 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 gather_until = None;
             }
             if waiting.is_none() && look_now {
+                let t0 = Instant::now();
+                tell!("look starts pending={} events={events}", pending.len());
                 touched_at = None;
                 let everything = std::mem::take(&mut look_at_all);
                 let names: Vec<&str> = if everything {
@@ -1008,6 +1017,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         }
                     }
                 }
+                tell!("look took {:?}", t0.elapsed());
                 continue;
             }
             // Ordinary saves capture immediately after their own 300 ms
@@ -1030,6 +1040,8 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 } else {
                     own
                 };
+                let t0 = Instant::now();
+                tell!("save starts n={} bulk={bulk} together={together} late={late:?} pending={} events={events}", eligible.len(), pending.len());
                 let mut selected = eligible.clone();
                 // Ignore rules may change without an index update.
                 let mut failed = false;
@@ -1051,6 +1063,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 }
                 // In groups, so a commit or an editor is not kept waiting until
                 // thousands of files are done.
+                tell!("ignore check took {:?}", t0.elapsed());
                 let begun = Instant::now();
                 let mut missed: Vec<String> = Vec::new();
                 for (number, group) in paths.chunks(50).enumerate() {
@@ -1142,6 +1155,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         pending.insert(name, (at, at));
                     }
                 }
+                tell!("save took {:?}", t0.elapsed());
                 let more = pending
                     .keys()
                     .any(|name| !late.contains(name) && !attempts.contains_key(name));
@@ -1170,6 +1184,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 && refresh_now
             {
                 refresh_wanted = None;
+                let t0 = Instant::now();
                 let previous = std::mem::take(&mut coverage.files);
                 match coverage.refresh(&repo, &mut watcher) {
                     Ok(()) => {
@@ -1216,6 +1231,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         log_at(&repo.store, &format!("watch tracked refresh: {error:#}"));
                     }
                 }
+                tell!("refresh took {:?} events={events}", t0.elapsed());
                 state.tracked_files = coverage.files.len();
                 state.uncovered = coverage.uncovered;
                 state.skipped = coverage.files.skipped;
@@ -1252,15 +1268,16 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     log_at(&repo.store, &format!("watch native event: {error}"));
                 }
                 Some(Message::Event(Ok(event), event_time)) => {
+                    events += 1;
+                    if events % 200 == 0 { tell!("events={events} behind={:?}", event_time.elapsed()); }
+                    if event.paths.iter().any(|p| p.file_name().is_some_and(|n| n == "0.ts")) { tell!("0.ts {:?} behind={:?}", event.kind, event_time.elapsed()); }
                     if matches!(event.kind, EventKind::Access(_)) {
                         continue;
                     }
-                    if seen_project.is_none_or(|at| at.elapsed() > Duration::from_millis(200))
-                        && {
-                            seen_project = Some(Instant::now());
-                            project_is_gone(&repo, &lock)
-                        }
-                    {
+                    if seen_project.is_none_or(|at| at.elapsed() > Duration::from_millis(200)) && {
+                        seen_project = Some(Instant::now());
+                        project_is_gone(&repo, &lock)
+                    } {
                         println!("Paradox watch: the project folder was moved or removed");
                         return Ok(());
                     }
