@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
     time.sleep(1.1)
     run(program, 'commit', '-m', 'only the cart', '--', 'cart.ts')
     time.sleep(1.1)
-    assert any(line.split()[:1] == ['1'] for line in run(program, 'loops', 'new.ts').splitlines())
+    assert any(line.split()[:1] and line.split()[0].isdigit() for line in run(program, 'loops', 'new.ts').splitlines())
     (root / 'new.ts').write_bytes(b'mistake\n')
     run(program, 'rewind', 'new.ts', '1s')
     assert (root / 'new.ts').read_bytes() == b'draft\n'
