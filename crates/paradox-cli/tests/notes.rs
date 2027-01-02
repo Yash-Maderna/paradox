@@ -312,7 +312,10 @@ fn a_folder_that_paradox_cannot_read_stops_the_commit() {
     let folder = project(&[("a.ts", "base\n")]);
     let root = folder.path();
     let odd = root.join("line\nbreak");
-    git(root, &["worktree", "add", "-q", odd.to_str().unwrap()]);
+    git(
+        root,
+        &["worktree", "add", "-qb", "odd", odd.to_str().unwrap()],
+    );
     fs::write(odd.join("a.ts"), "//> SECRET\ncode\n").unwrap();
     let output = run(&odd, "git", &["commit", "-qam", "next"]);
     assert!(!output.status.success(), "{}", said(&output));
