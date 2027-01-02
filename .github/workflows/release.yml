@@ -67,11 +67,11 @@ jobs:
     needs: collect
     strategy:
       fail-fast: false
-      matrix: { os: [ubuntu-22.04, ubuntu-24.04-arm, macos-15-intel, macos-15, windows-latest] }
+      matrix: { os: [ubuntu-22.04, ubuntu-24.04-arm, macos-15-intel, windows-latest] }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     env: { PARADOX_DOWNLOAD: 'http://127.0.0.1:8123' }
-    steps:
+    steps: &try
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: all-downloads, path: files }
@@ -107,20 +107,25 @@ jobs:
           if ($LASTEXITCODE -ne 1 -or (Test-Path never\paradox.exe)) { throw 'a changed download was accepted' }
           Stop-Process $server
           exit 0
+  # GitHub often has no newer Mac free, so nothing waits for this one.
+  install-newer-mac:
+    needs: collect
+    strategy: { matrix: { os: [macos-15] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env: { PARADOX_DOWNLOAD: 'http://127.0.0.1:8123' }
+    steps: *try
   draft:
-    needs: [collect, install]
-    # GitHub often has no newer Mac free; only that one may be missing.
-    if: always() && needs.collect.result == 'success' && github.ref_type == 'tag'
+    needs: install
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    permissions: { contents: write, actions: read }
+    permissions: { contents: write }
     env: { GH_TOKEN: '${{ github.token }}' }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: all-downloads, path: files }
-      - name: Every download was tried, and the scripts fetch this version
+      - name: The scripts and the skill fetch this version
         run: |
-          bad=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '.jobs[] | select(.name | startswith("install")) | select(.conclusion != "success" and (.name == "install (macos-15)" and .conclusion == "cancelled" | not)) | .name')
-          if [ -n "$bad" ]; then echo "not clean: $bad"; exit 1; fi
           for file in files/install.sh files/install.ps1 skills/paradox/SKILL.md; do grep -q "releases/download/$GITHUB_REF_NAME" "$file"; done
       - run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease --title "Paradox $GITHUB_REF_NAME" --notes-file "docs/releases/$GITHUB_REF_NAME.md"
