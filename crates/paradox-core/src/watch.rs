@@ -844,6 +844,10 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
     let mut processed_time = Instant::now();
     let mut last_change = Instant::now();
     let mut bulk = false;
+    // Files saved when the burst itself was over: somebody works on these, so
+    // they are not held back until the whole burst is done.
+    let mut late: HashSet<String> = HashSet::new();
+    let mut burst_over = false;
     let mut stopping = false;
     // After an error the files stay pending and are tried again, more slowly.
     let mut failures = 0_u32;
@@ -885,14 +889,19 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
             let file_due = |&(first, last): &(Instant, Instant)| {
                 (last + Duration::from_millis(300)).min(first + Duration::from_secs(5))
             };
+            let burst_due = bulk.then(|| {
+                let burst = || pending.iter().filter(|(name, _)| !late.contains(*name));
+                let first = burst().map(|(_, times)| times.0).min().unwrap_or(clock);
+                let last = burst().map(|(_, times)| times.1).max().unwrap_or(clock);
+                (last + Duration::from_secs(1)).min(first + Duration::from_secs(8))
+            });
             let batch_due = if pending.is_empty() {
                 None
             } else if stopping {
                 Some(clock)
-            } else if bulk {
-                let first = pending.values().map(|times| times.0).min();
-                let latest = first.unwrap_or(last_change) + Duration::from_secs(8);
-                Some((last_change + Duration::from_secs(2)).min(latest))
+            } else if let Some(due) = burst_due {
+                let late = late.iter().filter_map(|name| pending.get(name));
+                late.map(file_due).chain([due]).min()
             } else {
                 pending.values().map(file_due).min()
             }
@@ -968,9 +977,14 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
             // debounce. A later bulk threshold reclassifies only our proven
             // insertions, without delaying or merging ordinary settled saves.
             if waiting.is_none() && save_now {
+                let together = bulk && (stopping || burst_due.is_some_and(|due| clock >= due));
                 let eligible: HashSet<_> = pending
                     .iter()
-                    .filter(|(_, times)| bulk || stopping || clock >= file_due(times))
+                    .filter(|(name, times)| {
+                        together
+                            || stopping
+                            || clock >= file_due(times) && (!bulk || late.contains(*name))
+                    })
                     .map(|(name, _)| name.clone())
                     .collect();
                 let mut selected = eligible.clone();
@@ -982,7 +996,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     failed = true;
                 }
                 let paths: Vec<_> = selected.iter().map(|name| repo.root.join(name)).collect();
-                if bulk {
+                if together {
                     log_at(
                         &repo.store,
                         &format!(
@@ -1001,13 +1015,13 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     let capture = |group: &[PathBuf]| {
                         Repo::discover(&repo.globals)
                             .and_then(LoopStore::open)
-                            .and_then(|mut store| store.capture_watch(group, bulk))
+                            .and_then(|mut store| store.capture_watch(group, together))
                     };
                     let mut result = capture(group);
                     // Within a burst try at once, so the files stay together.
                     for _ in 0..3 {
                         let Ok(first) = &mut result else { break };
-                        if !bulk || first.report.missed.is_empty() {
+                        if !together || first.report.missed.is_empty() {
                             break;
                         }
                         std::thread::sleep(Duration::from_millis(100));
@@ -1026,7 +1040,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         Ok(capture) => {
                             missed.extend(capture.report.missed);
                             state.loops_created += capture.report.saved as u64;
-                            if bulk {
+                            if together {
                                 bulk_owned.extend(capture.created);
                             } else {
                                 owned_recent.extend(capture.created.into_iter().filter_map(
@@ -1075,7 +1089,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         pending.insert(name, (at, at));
                     }
                 }
-                if bulk {
+                if together {
                     if let Err(error) = LoopStore::open(repo.clone())
                         .and_then(|mut store| store.classify_watch_bulk(&bulk_owned, true))
                     {
@@ -1083,6 +1097,8 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     }
                     bulk_owned.clear();
                     recent.clear();
+                    late.clear();
+                    burst_over = false;
                     bulk = false;
                 }
                 if let Err(error) = persist_status(&repo, &state) {
@@ -1188,6 +1204,18 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                                 let clock = Instant::now();
                                 touched_at =
                                     Some((touched_at.map_or(clock, |(first, _)| first), clock));
+                            }
+                            burst_over |= bulk
+                                && clock.saturating_duration_since(last_change)
+                                    >= Duration::from_millis(500);
+                            if burst_over && late.insert(name.clone()) {
+                                pending.remove(&name);
+                            }
+                            // As many as that are a burst again.
+                            if late.len() > 50 {
+                                late.clear();
+                                burst_over = false;
+                                bulk_started = Some(clock);
                             }
                             pending
                                 .entry(name.clone())
