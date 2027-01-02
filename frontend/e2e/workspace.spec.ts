@@ -322,6 +322,103 @@ test('warns when saves are not kept, and Fix it really keeps the next save', asy
   }
 })
 
+/** One staged file, many others with long names, and a window of the given size. */
+async function manyChanges(page: Page) {
+  mkdirSync(join(root, 'src'))
+  for (let index = 0; index < 40; index++) writeFileSync(join(root, 'src', `a-really-long-file-name-that-does-not-fit-into-the-list-${index}.ts`), `export const value = ${index}\n`)
+  git('add', 'sample.ts')
+  git('add', '-N', 'src')
+  await openChanges(page)
+  await expect(page.locator('.file-row')).toHaveCount(41)
+}
+
+for (const saving of [false, true]) test(`files and the Commit button are in view together in small windows, ${saving ? 'without' : 'with'} the warning`, async ({ page }) => {
+  test.setTimeout(120_000)
+  if (saving) paradox('watch', '--background')
+  try {
+    await manyChanges(page)
+    await expect(page.locator('.banner.unsafe')).toHaveCount(saving ? 0 : 1)
+    const button = page.getByRole('button', { name: 'Commit 1 file', exact: true })
+    const message = page.getByLabel('Commit message')
+    const last = page.locator('.file-row .icon-button').last()
+    const inView = () => button.evaluate(element => {
+      const box = element.getBoundingClientRect()
+      const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+      return box.top >= 0 && box.bottom <= window.innerHeight && box.height >= 28 && (hit === element || element.contains(hit))
+    })
+    // Unstaged files that one sees whole, from the top of the list.
+    const filesInView = () => page.evaluate(() => {
+      const list = document.querySelector('.changes-files')!
+      list.scrollTop = 0
+      const inside = list.getBoundingClientRect(), form = document.querySelector('.commit-form')!.getBoundingClientRect()
+      const end = Math.min(inside.bottom, form.top, window.innerHeight)
+      return [...list.querySelectorAll('.file-list:last-of-type .file-row')].filter(row => { const box = row.getBoundingClientRect(); return box.top >= inside.top && box.bottom <= end + 1 }).length
+    })
+    for (const theme of ['dark', 'light']) {
+      const other = page.getByRole('button', { name: `Switch to ${theme} theme` })
+      if (await other.count()) await other.click()
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+      for (const [width, height, files] of [[1440, 900, 5], [1280, 781, 4], [1280, 780, 5], [1366, 650, 5], [1280, 640, 5], [1024, 600, 4], [900, 420, 1], [700, 600, 2], [390, 700, 2]]) {
+        const where = `${theme} ${width}x${height}`
+        await page.setViewportSize({ width, height })
+        await page.evaluate(() => window.scrollTo(0, 0))
+        await message.fill('A small window')
+        expect(await inView(), where).toBe(true)
+        expect(await filesInView(), `${where}, files`).toBeGreaterThanOrEqual(files)
+        // The box for amending stands on one line and covers nothing.
+        const amend = (await page.locator('.commit-form .checkbox').boundingBox())!, field = (await message.boundingBox())!
+        expect(amend.y, `${where}, amend`).toBeGreaterThanOrEqual(field.y + field.height)
+        expect(await page.locator('.commit-form .checkbox > span').evaluate(element => element.getBoundingClientRect().height), `${where}, amend`).toBeLessThan(24)
+        await message.fill(Array.from({ length: 30 }, (_, line) => `line ${line} of a long message that says much more than it has to say`).join('\n'))
+        expect(await inView(), `${where}, long message`).toBe(true)
+        expect(await filesInView(), `${where}, files with a long message`).toBeGreaterThanOrEqual(1)
+        if (height < 781) {
+          const info = page.getByRole('button', { name: 'What is committed' })
+          await info.focus()
+          await page.keyboard.press('Enter')
+          await expect(page.locator('#commit-note')).toBeVisible()
+          expect(await inView(), `${where}, long message and note`).toBe(true)
+          // Nothing lies over anything else, and the two at the bottom share a row.
+          const [label, field, note, amend, commit] = await page.evaluate(() => ['.commit-label', '#commit-message', '#commit-note', '.commit-form .checkbox', '.commit-form > button'].map(name => { const box = document.querySelector(name)!.getBoundingClientRect(); return { top: box.top, bottom: box.bottom } }))
+          expect(field.top, `${where}, field below its label`).toBeGreaterThanOrEqual(label.bottom)
+          expect(note.top, `${where}, note below the field`).toBeGreaterThanOrEqual(field.bottom)
+          expect(Math.abs(amend.bottom - commit.bottom), `${where}, one row`).toBeLessThanOrEqual(1)
+          await info.click()
+          await expect(page.locator('#commit-note')).toBeHidden()
+        } else await expect(page.locator('#commit-note')).toBeVisible()
+        await message.fill('A small window')
+        // With the keyboard, too, a file is scrolled to where it can be seen.
+        await last.evaluate(element => element.blur())
+        await last.focus()
+        const file = (await last.boundingBox())!, list = (await page.locator('.changes-files').boundingBox())!, form = (await page.locator('.commit-form').boundingBox())!
+        expect(file.y + file.height, `${where}, last file`).toBeLessThanOrEqual(Math.min(list.y + list.height, form.y) + 1)
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), where).toBeLessThanOrEqual(0)
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 640 })
+    // With the mouse: to the end of the list, and that file is staged.
+    await page.locator('.changes-files').hover()
+    await page.mouse.wheel(0, 5000)
+    const box = (await last.boundingBox())!
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+    const both = page.getByRole('button', { name: 'Commit 2 files', exact: true })
+    await expect(both).toBeVisible()
+    await message.focus()
+    await page.keyboard.press('Tab')
+    await expect(page.getByLabel('Amend latest commit')).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(both).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page.getByText('Commit created from the index.')).toBeVisible()
+    expect(git('show', '--format=%s', '--name-only', 'HEAD').trim().split('\n').filter(Boolean)).toHaveLength(3)
+  } finally {
+    if (saving) {
+      paradox('watch', '--stop')
+      await expect.poll(() => paradox('watch', '--status'), { timeout: 10_000 }).toContain('not running')
+    }
+  }
+})
+
 test('no text is smaller than 11 points, code keeps its size, and nothing sticks out', async ({ page }) => {
   paradox('loop', 'sample.ts')
   writeFileSync(join(root, 'sample.ts'), working + 'one more line\n')
