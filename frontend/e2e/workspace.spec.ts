@@ -365,6 +365,10 @@ for (const saving of [false, true]) test(`files and the Commit button are in vie
         await message.fill('A small window')
         expect(await inView(), where).toBe(true)
         expect(await filesInView(), `${where}, files`).toBeGreaterThanOrEqual(files)
+        // The box for amending stands on one line and covers nothing.
+        const amend = (await page.locator('.commit-form .checkbox').boundingBox())!, field = (await message.boundingBox())!
+        expect(amend.y, `${where}, amend`).toBeGreaterThanOrEqual(field.y + field.height)
+        expect(await page.locator('.commit-form .checkbox > span').evaluate(element => element.getBoundingClientRect().height), `${where}, amend`).toBeLessThan(24)
         await message.fill(Array.from({ length: 30 }, (_, line) => `line ${line} of a long message that says much more than it has to say`).join('\n'))
         expect(await inView(), `${where}, long message`).toBe(true)
         if (height < 781) {
