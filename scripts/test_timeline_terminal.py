@@ -61,7 +61,7 @@ def main():
                                 ready_marker=b'Choose a file', ready_input=b'\r',
                                 on_ready=concurrent_saves, timeout_seconds=45)
         assert code == 0, (code, output)
-        assert 'Loops for "nested/space 日本語'.encode() in output, output
+        assert 'Saved versions of nested/space 日本語'.encode() in output, output
         assert b'captured while choosing' in output and b'HEAD' in output, output
         assert (root / name).read_bytes() == expected
         print('PASS: timeline selection preserves Unicode/spaces and -C paths; 20 saves proceed while choosing')
@@ -74,7 +74,7 @@ def main():
             (root / raw_name).write_text('//> control name\nchanged\n')
             code, output = terminal(binary, ['timeline'], root, env,
                                     ready_marker=b'Choose a file', ready_input=b'weird\r')
-            assert code == 0 and b'Loops for "nested/weird\\n\\u{1b}[31m.ts"' in output, (code, output)
+            assert code == 0 and b'Saved versions of nested/weird\\n\\u{1b}[31m.ts' in output, (code, output)
             with closing(sqlite3.connect(root / '.git/paradox/index.sqlite3')) as connection:
                 assert connection.execute('SELECT COUNT(*) FROM loops WHERE path=?', (raw_name,)).fetchone()[0] == 1
             print('PASS: timeline filtering escapes terminal-control filename bytes without changing selection')

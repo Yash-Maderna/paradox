@@ -209,8 +209,9 @@ IDs and message substrings select versions of the named file in the current
 worktree. Ambiguous messages fail with a request to use an ID. Relative times
 accept seconds, minutes, hours or days (`30s`, `10m`, `2h`, `1d`), using the newest
 known loop or committed version at/before that time. Only commits that changed
-the file count, so committing other files never hides a newer save. The list includes local
-timestamps, relative ages, kinds, pins, provenance and the HEAD baseline.
+the file count, so committing other files never hides a newer save. The list
+shows each version's number, local time, age and name, `(kept)` for a pinned one, and
+the last commit as `HEAD`. It is made for reading; its form can change.
 `compare` uses a unified diff, with colors on a terminal; `NO_COLOR` disables them.
 The `timeline` picker lists tracked files with uncommitted changes or a net
 change since `HEAD~3` (the root commit when fewer ancestors exist). Type to

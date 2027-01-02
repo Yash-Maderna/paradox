@@ -1,11 +1,11 @@
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
-use paradox_core::history::{absolute_time, clock_time, relative_time};
+use paradox_core::history::{absolute_time, age, clock_time};
 use paradox_core::repo::Repo;
 use paradox_core::store::{CaptureReport, LoopStore};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(about = "List the saved versions (loops) of a file")]
@@ -113,10 +113,14 @@ fn fallback(store: &mut LoopStore) {
     }
 }
 
-fn print_diff(diff: &str) {
-    let color = io::stdout().is_terminal()
+fn colored() -> bool {
+    io::stdout().is_terminal()
         && std::env::var_os("NO_COLOR").is_none()
-        && std::env::var("TERM").as_deref() != Ok("dumb");
+        && std::env::var("TERM").as_deref() != Ok("dumb")
+}
+
+fn print_diff(diff: &str) {
+    let color = colored();
     for line in diff.split_inclusive('\n') {
         let code = if line.starts_with('+') && !line.starts_with("+++") {
             "32"
@@ -162,47 +166,119 @@ pub fn run(args: &[OsString], index: usize) -> i32 {
     }
 }
 
+/// A word of a command as the person would have to type it.
+fn typed(word: &str) -> String {
+    let plain =
+        |c: char| c.is_alphanumeric() || "-_./:+,@%".contains(c) || cfg!(windows) && c == '\\';
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_owned()
+    } else if cfg!(windows) {
+        format!("\"{word}\"")
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+/// The command that goes back to one of the versions listed.
+fn way_back(globals: &[OsString], file: &Path) -> Option<String> {
+    let mut words = vec!["paradox".to_owned()];
+    for word in globals {
+        words.push(typed(word.to_str()?));
+    }
+    let file = file.to_str()?;
+    words.push("rewind".into());
+    words.push(typed(&if file.starts_with('-') {
+        format!("./{file}")
+    } else {
+        file.to_owned()
+    }));
+    words.push("NUMBER".into());
+    let line = words.join(" ");
+    (!line.chars().any(char::is_control)).then_some(line)
+}
+
 /// The list can stand in a pager for hours. Nobody may have to wait for that, so
 /// the store is closed before anything is printed.
-fn print_loops(store: LoopStore, path: &str) -> Result<()> {
+fn print_loops(store: LoopStore, path: &str, globals: &[OsString], file: &Path) -> Result<()> {
     use std::fmt::Write;
+    let color = colored();
+    let paint = |code: &str, text: &str| {
+        if color {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_owned()
+        }
+    };
+    let records = store.loops(path)?;
+    let ago: Vec<_> = records.iter().map(|row| age(row.ts)).collect();
+    let number = records
+        .iter()
+        .map(|row| row.id.to_string().len())
+        .max()
+        .unwrap_or(0)
+        .max(5);
+    let wide = ago.iter().map(String::len).max().unwrap_or(0).max(7);
     let mut text = String::new();
-    writeln!(text, "Loops for {path:?} (newest first)")?;
-    for record in store.loops(path)? {
-        writeln!(
+    writeln!(
+        text,
+        "{}",
+        paint(
+            "2",
+            &format!("Saved versions of {}, newest first", printable(path))
+        )
+    )?;
+    let heading = format!(
+        "{:>number$}  {:<19}  {:<wide$}  What",
+        "No.", "Saved at", "Ago"
+    );
+    writeln!(text, "{}", paint("2", &heading))?;
+    for (record, ago) in records.iter().zip(&ago) {
+        let what = match record.message.as_str() {
+            "before rewind" if record.kind == "safety" => "before going back".into(),
+            message => printable(message),
+        };
+        write!(
             text,
-            "{}  {}  {}  {}{}{}  {}  head={}",
+            "{:>number$}  {:<19}  {ago:<wide$}  {what}",
             record.id,
-            absolute_time(record.ts),
-            relative_time(record.ts),
-            record.kind,
-            if record.pinned { " pinned" } else { "" },
-            if record.deleted { " absent" } else { "" },
-            printable(&record.message),
-            if record.head_sha.is_empty() {
-                "unborn"
-            } else {
-                &record.head_sha[..record.head_sha.len().min(12)]
-            }
+            absolute_time(record.ts)
         )?;
+        if record.deleted && record.kind != "deleted" {
+            write!(text, " (without this file)")?;
+        }
+        if record.pinned {
+            write!(text, " {}", paint("32", "(kept)"))?;
+        }
+        writeln!(text)?;
     }
+    let end = |text: &mut String| -> Result<()> {
+        if !records.is_empty()
+            && let Some(line) = way_back(globals, file)
+        {
+            writeln!(text, "{}", paint("2", &format!("Go back with: {line}")))?;
+        }
+        Ok(())
+    };
     let head = match store.head_version(path) {
         Ok(head) => head,
         // Such as a folder that stands there now. The saved copies still count.
         Err(error) => {
             drop(store);
+            writeln!(text, "{:>number$}  not available: {error:#}", "HEAD")?;
+            end(&mut text)?;
             print!("{text}");
-            println!("HEAD  not available: {error:#}");
             return Ok(());
         }
     };
     if store.repo.head.is_empty() {
-        writeln!(text, "HEAD  no commit yet")?;
+        writeln!(text, "{:>number$}  no commit yet", "HEAD")?;
     } else {
         writeln!(
             text,
-            "HEAD  {}  committed baseline{}",
+            "{:>number$}  {:<19}  {:<wide$}  last commit{}",
+            "HEAD",
             absolute_time(head.ts),
+            "",
             if head.deleted {
                 " (without this file)"
             } else {
@@ -210,6 +286,7 @@ fn print_loops(store: LoopStore, path: &str) -> Result<()> {
             }
         )?;
     }
+    end(&mut text)?;
     // A list that stays empty must not look like a file that is looked after.
     let full = store.repo.root.join(path);
     let notes = if std::fs::symlink_metadata(&full).is_ok() {
@@ -269,7 +346,10 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
             // apply the invocation prefix a second time.
             let path = store.repo.relative(&store.repo.root.join(choice.0))?;
             fallback(&mut store);
-            print_loops(store, &path)?;
+            // The person stands somewhere in the project, not always at its top.
+            let up = store.repo.prefix.components().map(|_| "..");
+            let file = up.collect::<PathBuf>().join(&path);
+            print_loops(store, &path, &args[..index], &file)?;
         }
         "loops" => {
             let options = parse::<FileArgs>(&args[index..])?;
@@ -280,7 +360,7 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
             if store.loops(&path)?.is_empty() {
                 known(&store, &path)?;
             }
-            print_loops(store, &path)?;
+            print_loops(store, &path, &args[..index], &options.file)?;
         }
         "compare" => {
             let options = parse::<CompareArgs>(&args[index..])?;
