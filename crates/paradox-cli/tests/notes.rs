@@ -92,9 +92,21 @@ fn every_note_at_the_top_is_left_out() {
         ),
         ("c.ts", "//> new\n  //> SECRET\ncode\n", "code\n"),
         ("d.ts", "//> new\n//>\n//> SECRET\ncode\n", "//>\ncode\n"),
-        ("e.ts", "//> new\n/*> n */ const a = 1;\n", "/*> n */ const a = 1;\n"),
-        ("n.ts", "//> new\n/*> a\nb */\ncode\n", "/*> a\nb */\ncode\n"),
-        ("o.rs", "//> new\n// > The server MUST close.\n", "// > The server MUST close.\n"),
+        (
+            "e.ts",
+            "//> new\n/*> n */ const a = 1;\n",
+            "/*> n */ const a = 1;\n",
+        ),
+        (
+            "n.ts",
+            "//> new\n/*> a\nb */\ncode\n",
+            "/*> a\nb */\ncode\n",
+        ),
+        (
+            "o.rs",
+            "//> new\n// > The server MUST close.\n",
+            "// > The server MUST close.\n",
+        ),
         (
             "f.ts",
             "//> using SECRET instead of the old key\ncode\n",
@@ -329,11 +341,31 @@ fn a_folder_that_paradox_cannot_read_stops_the_commit() {
 #[test]
 fn usual_lines_of_other_programs_are_neither_removed_nor_named() {
     for said in both(&[
-        ("a.sql", "--> statement-breakpoint\nselect 1;\n--> statement-breakpoint\n", "--> statement-breakpoint\nselect 1;\n--> statement-breakpoint\n"),
-        ("b.R", "#> [1] 3\nx\n#> Attaching package\n", "#> [1] 3\nx\n#> Attaching package\n"),
-        ("c.m", "%> @file c.m\n%> @brief text\n", "%> @file c.m\n%> @brief text\n"),
-        ("d.rs", "// > The server MUST close.\nfn a() {}\n", "// > The server MUST close.\nfn a() {}\n"),
-        ("e.md", "# Title\n#> apt install x\n", "# Title\n#> apt install x\n"),
+        (
+            "a.sql",
+            "--> statement-breakpoint\nselect 1;\n--> statement-breakpoint\n",
+            "--> statement-breakpoint\nselect 1;\n--> statement-breakpoint\n",
+        ),
+        (
+            "b.R",
+            "#> [1] 3\nx\n#> Attaching package\n",
+            "#> [1] 3\nx\n#> Attaching package\n",
+        ),
+        (
+            "c.m",
+            "%> @file c.m\n%> @brief text\n",
+            "%> @file c.m\n%> @brief text\n",
+        ),
+        (
+            "d.rs",
+            "// > The server MUST close.\nfn a() {}\n",
+            "// > The server MUST close.\nfn a() {}\n",
+        ),
+        (
+            "e.md",
+            "# Title\n#> apt install x\n",
+            "# Title\n#> apt install x\n",
+        ),
         ("f.lua", "print(1)\n--> result\n", "print(1)\n--> result\n"),
     ]) {
         assert_eq!(said, "");
@@ -384,13 +416,22 @@ fn what_was_staged_counts_and_merges_are_looked_at() {
     git(root, &["add", "a.ts"]);
     fs::write(root.join("a.ts"), "x\n").unwrap();
     let output = run(root, "git", &["commit", "-qm", "staged"]);
-    assert!(said(&output).contains("line 2 of a.ts"), "{}", said(&output));
+    assert!(
+        said(&output).contains("line 2 of a.ts"),
+        "{}",
+        said(&output)
+    );
 
+    git(root, &["restore", "a.ts"]);
     git(root, &["switch", "-qc", "theirs", "HEAD~1"]);
     fs::write(root.join("a.ts"), "theirs\n//> colleague\n").unwrap();
     git(root, &["commit", "-qnam", "theirs"]);
     git(root, &["switch", "-q", "main"]);
-    assert!(!run(root, "git", &["merge", "-q", "theirs"]).status.success());
+    assert!(
+        !run(root, "git", &["merge", "-q", "theirs"])
+            .status
+            .success()
+    );
     fs::write(root.join("a.ts"), "both\n//> colleague\n//> SECRET two\n").unwrap();
     git(root, &["add", "a.ts"]);
     let output = run(root, "git", &["commit", "-qm", "merged"]);

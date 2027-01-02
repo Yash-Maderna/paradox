@@ -202,7 +202,9 @@ fn suspicious(path: &Path, line: &[u8]) -> bool {
     let usual = match form {
         Some("/*>" | "<!-->") => true,
         // Shown output and prompts look like this in these.
-        Some("#>") => styles.contains(&"#>") && !matches!(&*kind, "r" | "rmd" | "qmd" | "rs" | "ts" | "js"),
+        Some("#>") => {
+            styles.contains(&"#>") && !matches!(&*kind, "r" | "rmd" | "qmd" | "rs" | "ts" | "js")
+        }
         Some("-->") => matches!(&*kind, "sql" | "psql" | "mysql" | "pgsql" | "ddl"),
         Some(other) => styles.contains(&other),
         None => false,
@@ -319,7 +321,10 @@ pub fn leftovers(path: &Path, bytes: &[u8]) -> Vec<(usize, String)> {
         let end = line_end(&bytes[at..]).map_or(bytes.len(), |i| at + i + 1);
         let line = without_ending(&bytes[at..end]);
         if suspicious(path, line)
-            || at == message && (is_note(path, line) || misplaced(path, line).is_some())
+            || at == message
+                && (is_note(path, line)
+                    || misplaced(path, line).is_some()
+                    || comment_styles(path).is_empty() && suspicious(Path::new("a.py"), line))
         {
             found.push((number, String::from_utf8_lossy(line).trim().to_owned()));
         }
