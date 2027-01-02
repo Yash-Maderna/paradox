@@ -1,0 +1,38 @@
+import { test, type Page } from '@playwright/test'
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', NO_COLOR: undefined, TERM: 'xterm' } as NodeJS.ProcessEnv
+for (const [name, binary] of [['now', process.env.OLD!], ['after', process.env.NEW!]]) test(name, async ({ page }) => {
+  test.setTimeout(180_000)
+  const root = join(mkdtempSync(join(tmpdir(), 'shot-')), 'coffee-shop'), out = process.env.SHOTS!
+  mkdirSync(join(root, 'src'), { recursive: true })
+  const run = (file: string, ...args: string[]) => execFileSync(file, args, { cwd: root, env, encoding: 'utf8' })
+  const put = (file: string, text: string) => writeFileSync(join(root, file), text)
+  run('git', 'init', '-q', '-b', 'main'); run('git', 'config', 'user.name', 'Sam'); run('git', 'config', 'user.email', 'sam@example.invalid')
+  const body = (n: number) => Array.from({ length: 14 }, (_, i) => `export const step${i} = ${i === 4 ? n : i}`).join('\n') + '\n'
+  for (const file of ['cart', 'menu', 'orders', 'prices', 'a-really-long-file-name-that-goes-on', 'login', 'table', 'kitchen']) put(`src/${file}.ts`, body(0))
+  run('git', 'add', '-A'); run('git', 'commit', '-qm', 'Open the shop')
+  put('src/cart.ts', '//> fix login\n' + body(1)); run(binary, 'loop', 'src/cart.ts')
+  put('src/cart.ts', body(2)); run(binary, 'loop', 'src/cart.ts'); run(binary, 'pin', '1')
+  put('src/cart.ts', '//> new total\n' + body(3)); run(binary, 'loop', 'src/cart.ts'); run(binary, 'rewind', 'src/cart.ts', '2')
+  const list = (p: string) => run('script', '-qec', `${p} loops src/cart.ts`, '/dev/null')
+  writeFileSync(join(out, `list-${name}.txt`), list(binary))
+  for (const file of ['menu', 'orders', 'prices', 'a-really-long-file-name-that-goes-on', 'login', 'table', 'kitchen']) put(`src/${file}.ts`, body(9))
+  put('new.txt', 'x\n'); put('ideas.txt', 'x\n'); run('git', 'add', 'src/menu.ts')
+  const child = spawn(binary, ['ui', '--no-open'], { cwd: root, env })
+  const url = await new Promise<string>(done => { let text = ''; child.stdout.on('data', part => { text += part; const hit = text.match(/http:\S+token=[a-f0-9]+/); if (hit) done(hit[0]) }) })
+  const shot = async (page: Page, what: string) => { await page.waitForTimeout(900); await page.screenshot({ path: join(out, `${what}-${name}.png`) }) }
+  await page.setViewportSize({ width: 1280, height: 640 }); await page.goto(url)
+  for (const theme of ['dark', 'light']) {
+    await page.setViewportSize({ width: 1280, height: 640 })
+    await page.getByRole('button', { name: /^Go back$/ }).first().click(); await page.locator('.version-file').filter({ hasText: 'cart' }).click(); await shot(page, `goback-${theme}`)
+    await page.getByRole('button', { name: /^Changes/ }).click(); await page.locator('.file-name').filter({ hasText: 'src/cart.ts' }).click(); await page.getByLabel('Commit message').fill('Show the right total'); await shot(page, `changes-${theme}`)
+    await page.setViewportSize({ width: 700, height: 600 }); await page.evaluate(() => scrollTo(0, 0)); await shot(page, `narrow-${theme}`)
+    await page.setViewportSize({ width: 1280, height: 640 }); await page.getByRole('button', { name: 'History', exact: true }).click(); await page.getByRole('button', { name: /Open the shop/ }).click(); await shot(page, `history-${theme}`)
+    await page.getByRole('button', { name: 'More', exact: true }).click(); await shot(page, `more-${theme}`)
+    await page.getByRole('button', { name: /Switch to/ }).click()
+  }
+  child.kill()
+})
