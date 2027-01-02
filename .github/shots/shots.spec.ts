@@ -30,13 +30,13 @@ for (const [name, binary] of [['now', process.env.OLD!], ['after', process.env.N
   const shot = async (page: Page, what: string) => { await page.waitForTimeout(900); await page.screenshot({ path: join(out, `${what}-${name}.png`) }) }
   await page.setViewportSize({ width: 1280, height: 640 }); await page.goto(url)
   for (const theme of ['dark', 'light']) {
+    const other = page.getByRole('button', { name: `Switch to ${theme} theme` }); if (await other.count()) await other.click()
     await page.setViewportSize({ width: 1280, height: 640 })
     await page.getByRole('button', { name: /^Go back$/ }).first().click(); await page.locator('.version-file').filter({ hasText: 'cart' }).click(); await shot(page, `goback-${theme}`)
-    await page.getByRole('button', { name: /^Changes/ }).click(); await page.locator('.file-name').filter({ hasText: 'src/cart.ts' }).click(); await page.getByLabel('Commit message').fill('Show the right total'); await shot(page, `changes-${theme}`)
+    await page.getByRole('button', { name: /^Changes/ }).click(); await page.locator('.file-name').filter({ hasText: 'src/cart.ts' }).click(); await page.getByLabel('Commit message').fill('Show the right total'); await page.evaluate(() => { for (const part of document.querySelectorAll('.files-pane, .changes-files')) part.scrollTop = 0; (document.activeElement as HTMLElement).blur() }); await shot(page, `changes-${theme}`)
     await page.setViewportSize({ width: 700, height: 600 }); await page.evaluate(() => scrollTo(0, 0)); await shot(page, `narrow-${theme}`)
     await page.setViewportSize({ width: 1280, height: 640 }); await page.getByRole('button', { name: 'History', exact: true }).click(); await page.getByRole('button', { name: /Open the shop/ }).click(); await shot(page, `history-${theme}`)
     await page.getByRole('button', { name: 'More', exact: true }).click(); await shot(page, `more-${theme}`)
-    await page.getByRole('button', { name: /Switch to/ }).click()
   }
   child.kill()
 })
