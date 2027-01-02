@@ -461,7 +461,10 @@ fn committed_notes(repo: &Repo) -> Result<Vec<Leftover>> {
     if rebase && stopped.is_none() {
         return Ok(Vec::new());
     }
-    let output = repo.git(&[
+    let parents = repo.git(&["rev-parse", "HEAD^@"])?;
+    let parents = String::from_utf8_lossy(&parents.stdout).into_owned();
+    let parents: Vec<_> = parents.split_whitespace().collect();
+    let mut args = vec![
         "diff-tree",
         "--root",
         "--no-commit-id",
@@ -471,9 +474,17 @@ fn committed_notes(repo: &Repo) -> Result<Vec<Leftover>> {
         "--no-abbrev",
         "--find-renames",
         "--diff-filter=AMR",
-        "HEAD",
-    ])?;
-    let blob = |name: &str| repo.git(&["cat-file", "blob", name]).map(|o| o.stdout);
+    ];
+    // A merge is compared with the branch it was made on.
+    if parents.len() > 1 {
+        args.push(parents[0]);
+    }
+    args.push("HEAD");
+    let output = repo.git(&args)?;
+    let mut contents = Contents {
+        repo,
+        running: None,
+    };
     let mut found = Vec::new();
     let mut records = output.stdout.split(|byte| *byte == 0);
     while let Some(header) = records.next() {
@@ -490,38 +501,35 @@ fn committed_notes(repo: &Repo) -> Result<Vec<Leftover>> {
         let (Ok(name), true) = (std::str::from_utf8(name), fields[1].starts_with("100")) else {
             continue;
         };
-        // The file in the folder tells cheaply that there is nothing to see.
         let path = Path::new(name);
-        let on_disk = repo.root.join(path);
-        if !fs::symlink_metadata(&on_disk).is_ok_and(|meta| meta.is_file()) {
-            continue;
-        }
-        let mut start = Vec::new();
-        let Ok(file) = fs::File::open(on_disk) else {
+        let Some((start, _)) = contents.start(fields[3].as_bytes())? else {
             continue;
         };
-        file.take(16_384).read_to_end(&mut start)?;
-        if crate::message::leftovers(path, &start).is_empty() {
+        let mut lines = crate::message::leftovers(path, &start);
+        if lines.is_empty() {
             continue;
         }
-        let mut lines = crate::message::leftovers(path, &blob(fields[3])?);
-        let mut older = Vec::new();
-        if !fields[2].bytes().all(|digit| digit == b'0') {
-            older.push(blob(fields[2])?);
+        let mut older = vec![fields[2].to_owned()];
+        if !name.contains('\n') {
+            older.extend(parents.iter().skip(1).map(|other| format!("{other}:{name}")));
+            if let (true, Some(stopped)) = (rebase, &stopped) {
+                older.push(format!("{stopped}:{name}"));
+            }
         }
-        if let (true, Some(stopped)) = (rebase, &stopped) {
-            older.extend(blob(&format!("{stopped}:{name}")).ok());
+        let mut known = HashSet::new();
+        for object in older {
+            if object.bytes().all(|digit| digit == b'0') {
+                continue;
+            }
+            if let Some((old, _)) = contents.start(object.as_bytes())? {
+                known.extend(
+                    crate::message::first_lines(&old)
+                        .iter()
+                        .map(|line| String::from_utf8_lossy(line).trim().to_owned()),
+                );
+            }
         }
-        let older: HashSet<_> = older
-            .iter()
-            .flat_map(|old| {
-                String::from_utf8_lossy(old)
-                    .lines()
-                    .map(|l| l.trim().to_owned())
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        lines.retain(|(_, text)| !older.contains(text));
+        lines.retain(|(_, text)| !known.contains(text));
         if let Some((line, text)) = lines.into_iter().next() {
             found.push(Leftover {
                 path: name.into(),
@@ -534,8 +542,9 @@ fn committed_notes(repo: &Repo) -> Result<Vec<Leftover>> {
 }
 
 /// What to say when a private note may be in the newest commit, and how to take
-/// it back. Nothing is changed.
-pub fn note_warning(repo: &Repo) -> Result<Option<String>> {
+/// it back. Nothing is changed. A Git hook runs in the top folder, so names have
+/// to work from everywhere there.
+pub fn note_warning(repo: &Repo, in_hook: bool) -> Result<Option<String>> {
     const SHOWN: usize = 5;
     let notes: Vec<_> = committed_notes(repo)?
         .into_iter()
@@ -563,8 +572,13 @@ pub fn note_warning(repo: &Repo) -> Result<Option<String>> {
                 .take(60)
                 .collect();
             let why = match crate::message::right_form(path) {
+                _ if crate::message::marker_range(path, note.text.as_bytes()).is_some()
+                    && note.line == 1 =>
+                {
+                    "It was not left out, for example because of --no-verify.".to_owned()
+                }
                 Some(right) => format!(
-                    "Only notes at the very top, written as \"{right}\", are left out, and with --no-verify none are."
+                    "Only notes at the very top, written as \"{right}\", are left out."
                 ),
                 None => "No notes are left out of this kind of file.".to_owned(),
             };
@@ -575,12 +589,14 @@ pub fn note_warning(repo: &Repo) -> Result<Option<String>> {
         }
         // The command has to work from the folder the person is in.
         let path = match path.strip_prefix(&repo.prefix) {
-            Ok(path) => path.to_string_lossy().replace('\\', "/"),
-            Err(_) => format!(":/{}", note.path),
+            Ok(path) if !in_hook && !note.path.starts_with('-') && !path.starts_with("-") => {
+                path.to_string_lossy().replace('\\', "/")
+            }
+            _ => format!(":/{}", note.path),
         };
         let plain = |c: char| c.is_alphanumeric() || "/._-:".contains(c);
         again.push(' ');
-        if path.chars().all(plain) && !path.starts_with('-') {
+        if path.chars().all(plain) {
             again.push_str(&path);
         } else {
             again.push_str(&crate::setup::shell_quote(&path));
@@ -598,7 +614,7 @@ pub fn note_warning(repo: &Repo) -> Result<Option<String>> {
         "those lines"
     };
     Ok(Some(format!(
-        "{said}To take it back before you push, delete {line} and run:\n  paradox commit --amend --no-edit{again}"
+        "{said}To take it back before you push, while this is your newest commit, delete {line} and run:\n  paradox commit --amend --no-edit{again}"
     )))
 }
 
@@ -841,23 +857,22 @@ fn staged_notes(repo: &Repo, index: Option<&Path>) -> Result<Vec<StagedNote>> {
         // Real content can look like a note in some kinds of file. What a
         // version in Git already begins with is no private note.
         let mut older = vec![before.as_bytes().to_vec()];
-        let of = |file: &[u8]| {
-            Path::new(&*String::from_utf8_lossy(file))
-                .extension()
-                .map(ToOwned::to_owned)
-        };
         older.extend(
             removed
                 .iter()
-                .filter(|(gone, _)| of(gone) == of(name))
                 .take(100)
                 .map(|(_, oid)| oid.as_bytes().to_vec()),
         );
         if !name.contains(&b'\n') {
-            for other in ["MERGE_HEAD", "REBASE_HEAD"] {
+            for (other, suffix) in [
+                ("MERGE_HEAD", ""),
+                ("REBASE_HEAD", ""),
+                ("CHERRY_PICK_HEAD", ""),
+                ("REVERT_HEAD", "^"),
+            ] {
                 let text = fs::read_to_string(repo.git_dir.join(other)).unwrap_or_default();
                 for sha in text.split_whitespace() {
-                    older.push([sha.as_bytes(), b":", name].concat());
+                    older.push([sha.as_bytes(), suffix.as_bytes(), b":", name].concat());
                 }
             }
         }
@@ -867,7 +882,7 @@ fn staged_notes(repo: &Repo, index: Option<&Path>) -> Result<Vec<StagedNote>> {
                 continue;
             }
             if let Some((old, _)) = contents.start(&object)? {
-                known.extend(crate::message::top_lines(path, &old));
+                known.extend(crate::message::first_lines(&old));
             }
         }
         let ranges = crate::message::notes(path, &start, complete, &known)?;

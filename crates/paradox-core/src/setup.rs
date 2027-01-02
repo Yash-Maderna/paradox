@@ -76,9 +76,17 @@ pub fn notes_unguarded(repo: &Repo) -> Option<String> {
         runnable(path) && fs::read_to_string(path).is_ok_and(|text| text.contains(MANAGED))
     };
     // The tool pre-commit keeps the hook it found under this name and runs it.
-    (!ours(&hook) && !ours(&hook.with_file_name("pre-commit.legacy"))).then(|| {
-        "plain `git commit` does not leave private notes out: another tool replaced the Git hook; run `paradox init` again, or use `paradox commit`".to_owned()
-    })
+    if ours(&hook) || ours(&hook.with_file_name("pre-commit.legacy")) {
+        return None;
+    }
+    let what = if shared_hooks(repo, hook.parent()?).unwrap_or(false) {
+        "use `paradox commit`"
+    } else {
+        "run `paradox init` again, or use `paradox commit`"
+    };
+    Some(format!(
+        "plain `git commit` does not leave private notes out, because the Git hook of Paradox is not in use: {what}"
+    ))
 }
 
 // Renaming a shell hook must not change basename "$0" (used by Husky).
@@ -594,7 +602,7 @@ pub fn install(repo: Repo, exe: &Path) -> Result<()> {
                 Some(event),
                 true,
             )?;
-            if record.script != script || !path.exists() {
+            if record.script != script || !runnable(&path) {
                 atomic_write(&path, script.as_bytes())?;
                 executable(&path)?;
                 record.script = script;

@@ -56,7 +56,7 @@ pub fn hook(event: &str, globals: &[OsString]) -> Result<()> {
             purge(globals);
             if std::env::var_os(paradox_core::commit::TELLS).is_none()
                 && let Some(warning) =
-                    paradox_core::commit::note_warning(&Repo::discover(globals)?)?
+                    paradox_core::commit::note_warning(&Repo::discover(globals)?, true)?
             {
                 eprintln!("{warning}");
             }
@@ -440,7 +440,7 @@ fn warn_about_notes(before: &Repo) -> Result<()> {
     if repo.head.is_empty() || repo.head == before.head {
         return Ok(());
     }
-    if let Some(warning) = paradox_core::commit::note_warning(&repo)? {
+    if let Some(warning) = paradox_core::commit::note_warning(&repo, false)? {
         eprintln!("{warning}");
     }
     Ok(())

@@ -36,12 +36,12 @@ To take it out of a project: `paradox watch --stop`, then `paradox init --uninst
 
 ### What can let a private note out
 
-A note that was pushed cannot be taken back, so please know the limits. When Paradox sees such a line in a new commit, it says so and how to take it back before you push.
+A note that was pushed cannot be taken back, so please know the limits. When Paradox sees such a line near the start of a file in a new commit, it says so, and how to take it back before you push.
 
 - **Only the very top counts.** A note below a licence, `"use strict"` or any other text is committed. Only `#!` and `<?php` lines may stand above it.
 - **Only the right form counts**, and JSON, CSV, log, patch and Haskell files can hold no notes. The [reference](docs/REFERENCE.md#saving) lists the forms.
-- **Plain `git commit` needs `paradox init`**, once in every clone and every submodule. It does not work with `--no-verify`, or in a hooks folder shared with others. If Husky or another hook tool is installed later, run `paradox init` again. `paradox commit` needs none of this.
-- **Plain `git rebase --continue` and `git am --continue` commit the note.** Use them with `paradox` in front of it instead of `git`; then they stop and say so.
+- **Plain `git commit` needs `paradox init`**, once in every clone and every submodule. It does not work with `--no-verify`, or in a hooks folder shared with others. If Husky or another hook tool is installed later, it can switch this off; `paradox loop` then says so. `paradox commit` needs none of this.
+- **Plain `git rebase --continue` and `git am --continue` commit the note.** Type `paradox` instead of `git` there; it stops before a note at the very top.
 - **The stash keeps notes**, and so can Git's own leftovers on your computer. An ordinary push does not send them.
 - **A note that is already in a commit** is not private any more.
 

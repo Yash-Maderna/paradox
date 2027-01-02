@@ -92,7 +92,9 @@ fn every_note_at_the_top_is_left_out() {
         ),
         ("c.ts", "//> new\n  //> SECRET\ncode\n", "code\n"),
         ("d.ts", "//> new\n//>\n//> SECRET\ncode\n", "//>\ncode\n"),
-        ("e.py", "#> new\n//> SECRET\ncode\n", "code\n"),
+        ("e.ts", "//> new\n/*> n */ const a = 1;\n", "/*> n */ const a = 1;\n"),
+        ("n.ts", "//> new\n/*> a\nb */\ncode\n", "/*> a\nb */\ncode\n"),
+        ("o.rs", "//> new\n// > The server MUST close.\n", "// > The server MUST close.\n"),
         (
             "f.ts",
             "//> using SECRET instead of the old key\ncode\n",
@@ -131,7 +133,9 @@ fn every_note_at_the_top_is_left_out() {
         ("m.ts", "//> new\ncode\n\n// real\n", "code\n\n// real\n"),
     ]) {
         assert!(said.contains("a.ts (2 lines)"), "{said}");
-        assert!(!said.contains("was committed too"), "{said}");
+        // Code stays whole, so these two are only named.
+        assert_eq!(said.matches("was committed too").count(), 2, "{said}");
+        assert!(said.contains("line 1 of e.ts") && said.contains("line 1 of n.ts"));
     }
 }
 
@@ -165,8 +169,8 @@ fn what_looks_like_a_note_and_was_committed_is_named() {
         ("a.ts", "\n//> SECRET a\n", "\n//> SECRET a\n"),
         (
             "b.js",
-            "\"use strict\"\n// > SECRET b\n",
-            "\"use strict\"\n// > SECRET b\n",
+            "\"use strict\"\n//>SECRET b\n",
+            "\"use strict\"\n//>SECRET b\n",
         ),
         ("c.py", "//> SECRET c\n", "//> SECRET c\n"),
         ("d.csv", "#> SECRET d\n", "#> SECRET d\n"),
@@ -320,4 +324,76 @@ fn a_folder_that_paradox_cannot_read_stops_the_commit() {
     let output = run(&odd, "git", &["commit", "-qam", "next"]);
     assert!(!output.status.success(), "{}", said(&output));
     assert!(said(&output).contains("--no-verify"), "{}", said(&output));
+}
+
+#[test]
+fn usual_lines_of_other_programs_are_neither_removed_nor_named() {
+    for said in both(&[
+        ("a.sql", "--> statement-breakpoint\nselect 1;\n--> statement-breakpoint\n", "--> statement-breakpoint\nselect 1;\n--> statement-breakpoint\n"),
+        ("b.R", "#> [1] 3\nx\n#> Attaching package\n", "#> [1] 3\nx\n#> Attaching package\n"),
+        ("c.m", "%> @file c.m\n%> @brief text\n", "%> @file c.m\n%> @brief text\n"),
+        ("d.rs", "// > The server MUST close.\nfn a() {}\n", "// > The server MUST close.\nfn a() {}\n"),
+        ("e.md", "# Title\n#> apt install x\n", "# Title\n#> apt install x\n"),
+        ("f.lua", "print(1)\n--> result\n", "print(1)\n--> result\n"),
+    ]) {
+        assert_eq!(said, "");
+    }
+}
+
+#[test]
+fn the_way_to_take_a_note_back_works_from_a_folder() {
+    let folder = project(&[]);
+    let root = folder.path();
+    fs::create_dir_all(root.join("sub/sub")).unwrap();
+    for name in ["sub/a.py", "sub/sub/a.py", "-d.py"] {
+        fs::write(root.join(name), "//> SECRET\nx\n").unwrap();
+    }
+    git(root, &["add", "-A"]);
+    for program in ["git", env!("CARGO_BIN_EXE_paradox")] {
+        let sub = root.join("sub");
+        let output = run(&sub, program, &["commit", "--allow-empty", "-qm", "next"]);
+        let text = said(&output);
+        let line = text
+            .lines()
+            .find(|line| line.contains("--amend --no-edit"))
+            .unwrap_or_else(|| panic!("{text}"));
+        for name in ["sub/a.py", "sub/sub/a.py", "-d.py"] {
+            fs::write(root.join(name), "x\n").unwrap();
+        }
+        let args: Vec<_> = line
+            .split_whitespace()
+            .skip(1)
+            .map(|word| word.trim_matches('\''))
+            .collect();
+        let output = px(&sub, &args);
+        assert!(output.status.success(), "{args:?} {}", said(&output));
+        assert_eq!(said(&output), "");
+        for name in ["sub/a.py", "sub/sub/a.py", "-d.py"] {
+            assert_eq!(git(root, &["show", &format!("HEAD:{name}")]), "x\n");
+            fs::write(root.join(name), "//> SECRET\ny\n").unwrap();
+        }
+        git(root, &["add", "-A"]);
+    }
+}
+
+#[test]
+fn what_was_staged_counts_and_merges_are_looked_at() {
+    let folder = project(&[("a.ts", "base\n")]);
+    let root = folder.path();
+    fs::write(root.join("a.ts"), "x\n//> SECRET\n").unwrap();
+    git(root, &["add", "a.ts"]);
+    fs::write(root.join("a.ts"), "x\n").unwrap();
+    let output = run(root, "git", &["commit", "-qm", "staged"]);
+    assert!(said(&output).contains("line 2 of a.ts"), "{}", said(&output));
+
+    git(root, &["switch", "-qc", "theirs", "HEAD~1"]);
+    fs::write(root.join("a.ts"), "theirs\n//> colleague\n").unwrap();
+    git(root, &["commit", "-qnam", "theirs"]);
+    git(root, &["switch", "-q", "main"]);
+    assert!(!run(root, "git", &["merge", "-q", "theirs"]).status.success());
+    fs::write(root.join("a.ts"), "both\n//> colleague\n//> SECRET two\n").unwrap();
+    git(root, &["add", "a.ts"]);
+    let output = run(root, "git", &["commit", "-qm", "merged"]);
+    assert!(said(&output).contains("SECRET two"), "{}", said(&output));
+    assert!(!said(&output).contains("colleague"), "{}", said(&output));
 }

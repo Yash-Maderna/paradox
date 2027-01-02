@@ -956,7 +956,7 @@ pub fn commit(repo: Repo, request: CommitRequest, executable: &Path) -> Result<V
     let warning = repo
         .clone()
         .refreshed_head()
-        .and_then(|repo| crate::commit::note_warning(&repo))
+        .and_then(|repo| crate::commit::note_warning(&repo, true))
         .unwrap_or_default();
     let mut git = Git::new(repo);
     git.commands = outcome.commands;

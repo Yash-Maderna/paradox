@@ -162,16 +162,19 @@ is not a marker. Many kinds of file accept only their own forms:
 `#>` is a note in Python but text in Markdown, and `.txt` files accept only `//>`.
 In kinds that Paradox does not know, and in C-like languages, `//>`, `#>`, `/*>`
 and `<!-->` all count, and that line is left out of commits.
-Notes that stand together at the top are all left out of a commit, also with empty lines,
-`#!` or `<?php` between them; only the first names the version. Below such a note, a line
-that is indented or has the wrong form for its kind of file counts as a note too. Output
-in R (`#> [1] 3`) and arrows in SQL can look the same: a line with which the file already
-begins in Git stays, a new one is left out with the note, and the message says how many
-lines. Nothing in your own file changes.
-After every commit Paradox looks at the first 20 lines of the changed files. A new line
-that looks like a note is named, with the command that takes it back before a push. It
-cannot do so for merge commits, for files larger than that start, behind a Git filter that
-packs the file, or where no hook runs (`git am`, a clone without `paradox init`).
+Notes that stand together at the top are all left out of a commit, also indented and with
+empty lines, `#!` or `<?php` between them; only the first names the version. Only whole,
+correctly written note lines go. A line that the version in Git already has stays: it is
+not private any more. When more than one line of a file is left out, the message says how
+many. Nothing in your own file changes. Output in R (`#> [1] 3`), `--> statement-breakpoint`
+in SQL and `%> @file` in MATLAB are no notes.
+
+After a commit Paradox looks at the first 20 lines of the changed files. If a new line
+looks like a note, it names the first one in each file, for up to five files, with the
+command that takes it back before a push. It looks for `//>` everywhere, and for the other
+forms where they are usual. It cannot look where no hook runs: after `git am`,
+`git rebase --apply`, or in a clone without `paradox init`; and not into files that a Git
+filter packs.
 In Scala and Java `//> using` is real content and is committed; so are markers
 without text. An unchanged message line gets an automatic diff label instead.
 JSON always gets an automatic label. No working file is edited by capture.
@@ -412,7 +415,7 @@ Rebase conflict continuation has one safety restriction: remove any first-line
 note from each resolved working file and stage it again before using
 Continue. The browser page and `paradox rebase --continue` check this; plain
 `git rebase --continue` commits what was staged, including a marker. So does plain
-`git am --continue`; `paradox am --continue` stops first. In the `edit` step of
+`git am --continue`; `paradox am --continue` stops first, if the note stands at the very top. In the `edit` step of
 `git rebase -i`, commit with `--amend` before you continue. They refuse a file with a note without changing files or the
 index, because Git requires working/index equality and may select its commit
 tree before running commit hooks. A rebase `prepare-commit-msg` hook that changes
