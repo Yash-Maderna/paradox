@@ -511,7 +511,12 @@ fn committed_notes(repo: &Repo) -> Result<Vec<Leftover>> {
         }
         let mut older = vec![fields[2].to_owned()];
         if !name.contains('\n') {
-            older.extend(parents.iter().skip(1).map(|other| format!("{other}:{name}")));
+            older.extend(
+                parents
+                    .iter()
+                    .skip(1)
+                    .map(|other| format!("{other}:{name}")),
+            );
             if let (true, Some(stopped)) = (rebase, &stopped) {
                 older.push(format!("{stopped}:{name}"));
             }
@@ -577,9 +582,9 @@ pub fn note_warning(repo: &Repo, in_hook: bool) -> Result<Option<String>> {
                 {
                     "It was not left out, for example because of --no-verify.".to_owned()
                 }
-                Some(right) => format!(
-                    "Only notes at the very top, written as \"{right}\", are left out."
-                ),
+                Some(right) => {
+                    format!("Only notes at the very top, written as \"{right}\", are left out.")
+                }
                 None => "No notes are left out of this kind of file.".to_owned(),
             };
             said += &format!(

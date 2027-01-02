@@ -202,7 +202,9 @@ fn suspicious(path: &Path, line: &[u8]) -> bool {
     let usual = match form {
         Some("/*>" | "<!-->") => true,
         // Shown output and prompts look like this in these.
-        Some("#>") => styles.contains(&"#>") && !matches!(&*kind, "r" | "rmd" | "qmd" | "rs" | "ts" | "js"),
+        Some("#>") => {
+            styles.contains(&"#>") && !matches!(&*kind, "r" | "rmd" | "qmd" | "rs" | "ts" | "js")
+        }
         Some("-->") => matches!(&*kind, "sql" | "psql" | "mysql" | "pgsql" | "ddl"),
         Some(other) => styles.contains(&other),
         None => false,
