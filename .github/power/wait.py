@@ -76,7 +76,10 @@ def one(which,case,burst,r,rnd):
                 if WIN: subprocess.run(['taskkill','/F','/PID',str(n)],capture_output=True)
                 else: os.kill(n,signal.SIGKILL if case=='kill' else signal.SIGTERM)
             gone(root,P); left=unsaved(root,what); facts[which,case,'waiting when it ended']+=bool(left)
-            run(root,P,'watch','--background')
+            for k in range(10):
+                out=run(root,P,'watch','--background',ok=False)
+                if 'already running' not in out: break
+                facts[which,case,'had to start twice']+=1; time.sleep(.5)
             if not until(lambda: not unsaved(root,what)): bad.append(f'{what}: not kept after the next start: {unsaved(root,what)[:5]}')
         if case=='again':
             first={f'src/{i}.ts':(root/f'src/{i}.ts').read_bytes().decode() for i in (3,77)}

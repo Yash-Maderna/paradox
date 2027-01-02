@@ -619,10 +619,7 @@ impl Coverage {
             .then_some(name)
     }
 
-    fn relative(&self, path: &Path) -> Option<String> {
-        // Resolve directory aliases, never a final symlink saved by an editor.
-        let parent = normalized(path.parent()?);
-        let absolute = parent.join(path.file_name()?);
+    fn relative(&self, absolute: &Path) -> Option<String> {
         let relative = absolute.strip_prefix(&self.root).ok()?;
         #[cfg(windows)]
         let name = relative.to_str()?.replace('\\', "/");
@@ -865,10 +862,27 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
     let mut look_at_all = true;
     let mut failed_looks = 0_u32;
     let mut gather_until: Option<Instant> = None;
+    // When the list of tracked files changed first and last since it was read.
+    let mut refresh_wanted: Option<(Instant, Instant)> = None;
     coverage.interrupted = false;
+    // Thousands of events can come at once. Asking the system where a folder
+    // really is takes long on Windows, so the answers serve for all that wait.
+    let control = normalized(&repo.store);
+    let index_file = normalized(coverage.index.parent().context("index directory")?)
+        .join(coverage.index.file_name().context("index filename")?);
+    let mut places: HashMap<PathBuf, PathBuf> = HashMap::new();
+    let mut seen_project: Option<Instant> = None;
+    let mut reckoned = Instant::now();
     let result = (|| -> Result<()> {
         loop {
             let clock = Instant::now();
+            // What is due is worked out now and then, not for every event.
+            let quick = (clock.saturating_duration_since(reckoned) < Duration::from_millis(50))
+                .then(|| receiver.try_recv().ok())
+                .flatten();
+            if quick.is_none() {
+                reckoned = clock;
+            }
             if let Some(threshold) = bulk_started.take() {
                 // Saves kept before the burst are relabelled but never removed:
                 // they can be the only copy of what somebody just wrote.
@@ -885,6 +899,14 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     log_at(&repo.store, &format!("watch bulk promotion: {error:#}"));
                 }
             }
+            if std::mem::take(&mut coverage.interrupted) && cfg!(target_os = "macos") {
+                look_at_all = true;
+                let clock = Instant::now();
+                touched_at = Some((touched_at.map_or(clock, |(first, _)| first), clock));
+            }
+            let refresh_due = refresh_wanted.map(|(first, last): (Instant, Instant)| {
+                (last + Duration::from_millis(300)).min(first + Duration::from_secs(1))
+            });
             let look_due = touched_at.map(|(first, last)| {
                 (last + Duration::from_secs(1)).min(first + Duration::from_secs(8))
             });
@@ -895,7 +917,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
             // Files that could not be read wait for their own next try.
             let in_burst =
                 |name: &String| bulk && !late.contains(name) && !attempts.contains_key(name);
-            let burst_due = bulk.then(|| {
+            let burst_due = (bulk && quick.is_none()).then(|| {
                 let burst = || pending.iter().filter(|(name, _)| in_burst(name));
                 let first = burst().map(|(_, times)| times.0).min().unwrap_or(clock);
                 let last = burst().map(|(_, times)| times.1).max().unwrap_or(clock);
@@ -907,7 +929,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     .unwrap_or(clock)
                     .min(first + Duration::from_secs(8))
             });
-            let batch_due = if pending.is_empty() {
+            let batch_due = if pending.is_empty() || quick.is_some() {
                 None
             } else if stopping {
                 Some(clock)
@@ -918,15 +940,18 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 pending.values().map(file_due).min()
             }
             .map(|due| retry_at.filter(|_| !stopping).map_or(due, |at| due.max(at)));
-            if stopping && pending.is_empty() && touched_at.is_none() {
+            if stopping && quick.is_none() && pending.is_empty() && touched_at.is_none() && refresh_wanted.is_none() {
                 break;
             }
             // First take in what has already arrived, or a burst would be handled
             // piece by piece, with a full round of work for each.
             let look_now = look_due.is_some_and(|due| stopping || clock >= due);
             let save_now = batch_due.is_some_and(|due| clock >= due);
-            let waiting = if look_now || save_now {
-                let limit = *gather_until.get_or_insert(clock + Duration::from_secs(1));
+            let refresh_now = refresh_due.is_some_and(|due| stopping || clock >= due);
+            let waiting = if quick.is_some() {
+                quick
+            } else if look_now || save_now || refresh_now {
+                let limit = *gather_until.get_or_insert(clock + Duration::from_millis(500));
                 (clock < limit).then(|| receiver.try_recv().ok()).flatten()
             } else {
                 None
@@ -1138,15 +1163,88 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 }
                 continue;
             }
+            // Git writes its list of files again and again during a rebase. Reading it
+            // each time would keep saves waiting, so they go first and it is read once.
+            if waiting.is_none()
+                && let Some((_, event_time)) = refresh_wanted
+                && refresh_now
+            {
+                refresh_wanted = None;
+                let previous = std::mem::take(&mut coverage.files);
+                match coverage.refresh(&repo, &mut watcher) {
+                    Ok(()) => {
+                        // An edit can happen after git add/track but
+                        // before this control event is delivered and
+                        // its new directory watch is registered. Queue
+                        // only newly eligible paths after registration;
+                        // the ordinary settled capture reads their
+                        // latest state and shares the usual dedup.
+                        let clock = event_time;
+                        processed_time = processed_time.max(clock);
+                        recent.retain(|_, when| {
+                            processed_time.saturating_duration_since(*when)
+                                <= Duration::from_secs(2)
+                        });
+                        for name in coverage.files.difference(&previous) {
+                            pending
+                                .entry(name.to_owned())
+                                .and_modify(|times| {
+                                    times.0 = times.0.min(clock);
+                                    times.1 = times.1.max(clock);
+                                })
+                                .or_insert((clock, clock));
+                            recent
+                                .entry(name.to_owned())
+                                .and_modify(|when| *when = (*when).max(clock))
+                                .or_insert(clock);
+                            last_change = last_change.max(clock);
+                        }
+                        if !bulk {
+                            owned_recent.retain(|(_, _, when)| {
+                                processed_time.saturating_duration_since(*when)
+                                    <= Duration::from_secs(2)
+                            });
+                        }
+                        if recent.len() > 50 && !bulk {
+                            bulk = true;
+                            bulk_started = Some(processed_time);
+                        }
+                        drop(previous);
+                    }
+                    Err(error) => {
+                        coverage.files = previous;
+                        log_at(&repo.store, &format!("watch tracked refresh: {error:#}"));
+                    }
+                }
+                state.tracked_files = coverage.files.len();
+                state.uncovered = coverage.uncovered;
+                state.skipped = coverage.files.skipped;
+                if let Err(error) = persist_status(&repo, &state) {
+                    log_at(&repo.store, &format!("watch status: {error:#}"));
+                }
+                continue;
+            }
             let idle_due = pending
                 .is_empty()
                 .then(|| idle.map(|period| last_change + period))
                 .flatten();
-            let deadline = batch_due.into_iter().chain(idle_due).chain(look_due).min();
+            let deadline = batch_due
+                .into_iter()
+                .chain(idle_due)
+                .chain(look_due)
+                .chain(refresh_due)
+                .min();
             let timeout = deadline.map(|time| time.saturating_duration_since(clock));
             let message = match waiting {
                 Some(message) => Some(message),
-                None => receive(&receiver, timeout)?,
+                None => match receiver.try_recv() {
+                    Ok(message) => Some(message),
+                    Err(_) => {
+                        places.clear();
+                        seen_project = None;
+                        receive(&receiver, timeout)?
+                    }
+                },
             };
             match message {
                 Some(Message::Stop) => stopping = true,
@@ -1157,7 +1255,12 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     if matches!(event.kind, EventKind::Access(_)) {
                         continue;
                     }
-                    if project_is_gone(&repo, &lock) {
+                    if seen_project.is_none_or(|at| at.elapsed() > Duration::from_millis(200))
+                        && {
+                            seen_project = Some(Instant::now());
+                            project_is_gone(&repo, &lock)
+                        }
+                    {
                         println!("Paradox watch: the project folder was moved or removed");
                         return Ok(());
                     }
@@ -1180,12 +1283,23 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         if lost_for_test(path) {
                             continue;
                         }
-                        let parent = path.parent().map(normalized);
+                        // Resolve directory aliases, never a final symlink
+                        // saved by an editor.
+                        let parent = path.parent().map(|parent| match places.get(parent) {
+                            Some(place) => place.clone(),
+                            None => match fs::canonicalize(parent) {
+                                Ok(place) => {
+                                    places.insert(parent.to_path_buf(), place.clone());
+                                    place
+                                }
+                                Err(_) => parent.to_path_buf(),
+                            },
+                        });
                         let normalized_path = parent
                             .map(|p| p.join(path.file_name().unwrap_or_default()))
                             .unwrap_or_else(|| path.clone());
                         // Somebody or something damaged it: write it anew.
-                        if normalized_path == normalized(&repo.store).join("watch.json")
+                        if normalized_path == control.join("watch.json")
                             && state_path(&repo).exists()
                             && read_status(&repo).is_err()
                         {
@@ -1194,7 +1308,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                             }
                             continue;
                         }
-                        if normalized_path == normalized(&repo.store).join("watch.stop") {
+                        if normalized_path == control.join("watch.stop") {
                             if fs::read_to_string(stop_path(&repo))
                                 .is_ok_and(|s| s == state.session)
                             {
@@ -1202,10 +1316,8 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                             }
                             continue;
                         }
-                        if normalized_path
-                            == normalized(coverage.index.parent().context("index directory")?)
-                                .join(coverage.index.file_name().context("index filename")?)
-                            || normalized_path == normalized(&repo.store).join("tracked.toml")
+                        if normalized_path == index_file
+                            || normalized_path == control.join("tracked.toml")
                         {
                             refresh = true;
                             continue;
@@ -1216,6 +1328,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         if folder_event
                             && let Some(folder) = coverage.rewatch(&normalized_path, &mut watcher)
                         {
+                            places.clear();
                             again.push(folder);
                         }
                         // Such as a folder that can be read again.
@@ -1227,7 +1340,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                             touched_at =
                                 Some((touched_at.map_or(clock, |(first, _)| first), clock));
                         }
-                        if let Some(name) = coverage.relative(path) {
+                        if let Some(name) = coverage.relative(&normalized_path) {
                             let clock = event_time;
                             processed_time = processed_time.max(clock);
                             if neighbours {
@@ -1292,63 +1405,8 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         }
                     }
                     if refresh {
-                        let previous = std::mem::take(&mut coverage.files);
-                        match coverage.refresh(&repo, &mut watcher) {
-                            Ok(()) => {
-                                // An edit can happen after git add/track but
-                                // before this control event is delivered and
-                                // its new directory watch is registered. Queue
-                                // only newly eligible paths after registration;
-                                // the ordinary settled capture reads their
-                                // latest state and shares the usual dedup.
-                                let clock = event_time;
-                                processed_time = processed_time.max(clock);
-                                recent.retain(|_, when| {
-                                    processed_time.saturating_duration_since(*when)
-                                        <= Duration::from_secs(2)
-                                });
-                                for name in coverage.files.difference(&previous) {
-                                    pending
-                                        .entry(name.to_owned())
-                                        .and_modify(|times| {
-                                            times.0 = times.0.min(clock);
-                                            times.1 = times.1.max(clock);
-                                        })
-                                        .or_insert((clock, clock));
-                                    recent
-                                        .entry(name.to_owned())
-                                        .and_modify(|when| *when = (*when).max(clock))
-                                        .or_insert(clock);
-                                    last_change = last_change.max(clock);
-                                }
-                                if !bulk {
-                                    owned_recent.retain(|(_, _, when)| {
-                                        processed_time.saturating_duration_since(*when)
-                                            <= Duration::from_secs(2)
-                                    });
-                                }
-                                if recent.len() > 50 && !bulk {
-                                    bulk = true;
-                                    bulk_started = Some(processed_time);
-                                }
-                                drop(previous);
-                            }
-                            Err(error) => {
-                                coverage.files = previous;
-                                log_at(&repo.store, &format!("watch tracked refresh: {error:#}"));
-                            }
-                        }
-                        state.tracked_files = coverage.files.len();
-                        state.uncovered = coverage.uncovered;
-                        state.skipped = coverage.files.skipped;
-                        if let Err(error) = persist_status(&repo, &state) {
-                            log_at(&repo.store, &format!("watch status: {error:#}"));
-                        }
-                    }
-                    if std::mem::take(&mut coverage.interrupted) && cfg!(target_os = "macos") {
-                        look_at_all = true;
-                        let clock = Instant::now();
-                        touched_at = Some((touched_at.map_or(clock, |(first, _)| first), clock));
+                        let first = refresh_wanted.map_or(event_time, |(first, _)| first);
+                        refresh_wanted = Some((first, event_time));
                     }
                 }
                 None => {
