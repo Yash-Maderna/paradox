@@ -321,3 +321,51 @@ test('warns when saves are not kept, and Fix it really keeps the next save', asy
     await expect.poll(() => paradox('watch', '--status'), { timeout: 10_000 }).toContain('not running')
   }
 })
+
+/** One staged file, many others with long names, and a window of the given size. */
+async function manyChanges(page: Page) {
+  mkdirSync(join(root, 'src'))
+  for (let index = 0; index < 40; index++) writeFileSync(join(root, 'src', `a-really-long-file-name-that-does-not-fit-into-the-list-${index}.ts`), `export const value = ${index}\n`)
+  git('add', 'sample.ts')
+  git('add', '-N', 'src')
+  await openChanges(page)
+  await expect(page.locator('.file-row')).toHaveCount(41)
+}
+
+test('the Commit button stays in view in small windows, and every file can be reached', async ({ page }) => {
+  await manyChanges(page)
+  const button = page.getByRole('button', { name: 'Commit 1 file', exact: true })
+  const message = page.getByLabel('Commit message')
+  const last = page.locator('.file-row .icon-button').last()
+  const inView = (height: number) => button.evaluate((element, limit) => {
+    const box = element.getBoundingClientRect()
+    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+    return box.top >= 0 && box.bottom <= limit && box.height >= 28 && (hit === element || element.contains(hit))
+  }, height)
+  await message.fill('A small window')
+  for (const theme of ['dark', 'light']) {
+    for (const [width, height] of [[1440, 900], [1280, 640], [1024, 600], [900, 420], [700, 600], [390, 700]]) {
+      await page.setViewportSize({ width, height })
+      await page.evaluate(() => window.scrollTo(0, 0))
+      expect(await inView(height), `${theme} ${width}x${height}`).toBe(true)
+      await message.evaluate(element => { element.style.height = '250px' })
+      expect(await inView(height), `${theme} ${width}x${height}, long message`).toBe(true)
+      await message.evaluate(element => { element.style.height = '' })
+      // With the keyboard, too, a file is scrolled to where it can be seen.
+      await last.focus()
+      const file = (await last.boundingBox())!, list = (await page.locator('.changes-files').boundingBox())!, form = (await page.locator('.commit-form').boundingBox())!
+      expect(file.y + file.height, `${theme} ${width}x${height}, last file`).toBeLessThanOrEqual(Math.min(list.y + list.height, form.y) + 1)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+    }
+    await page.getByRole('button', { name: 'Switch to light theme' }).click({ timeout: 2000 }).catch(() => undefined)
+  }
+  await page.setViewportSize({ width: 1024, height: 600 })
+  await message.focus()
+  await page.keyboard.press('Tab')
+  await expect(page.getByLabel('Amend latest commit')).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(button).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('status')).toContainText('Commit created')
+  expect(git('show', '--format=%s', '--name-only', 'HEAD').trim().split('\n').filter(Boolean)).toEqual(['A small window', 'sample.ts'])
+})
