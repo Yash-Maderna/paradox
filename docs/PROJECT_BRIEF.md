@@ -1,11 +1,5 @@
 # PROJECT BRIEF: PARADOX
 
-> **Status, January 2027.** This brief guided the first author's work up to M7
-> and is kept as the description of the product. The project is now continued in
-> this fork by its new owner, who decides what is built and when. Parts marked
-> *History* no longer apply. Requirements about data safety, Git parity and
-> testing still do.
-
 I am not a Rust developer. You write, build, test, and debug everything. Work autonomously, fix errors without asking me, and stop only at milestone boundaries (or if a product decision genuinely blocks you). This tool will sit on top of my real source history, so correctness and data safety outrank speed and features.
 
 ## 1. WHAT WE ARE BUILDING
@@ -195,7 +189,7 @@ Quality gates
 - `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, `cargo audit` or `cargo deny`, frontend lint and type-check, all green.
 - CI configuration (GitHub Actions) running the full suite on Windows, macOS, and Linux.
 
-## 13. MILESTONES AND ACCEPTANCE CRITERIA
+## 13. MILESTONES AND ACCEPTANCE CRITERIA (stop after each; show a summary, demo output, and test results)
 
 M1. Setup + workspace + dispatcher. Accept: toolchain installed and verified; `paradox status`, `paradox log --graph`, `paradox diff`, `paradox rebase -i`, `paradox -C <dir> status` match git exactly (output, exit codes, colors, pager, editor); dispatcher tests, collision guard, and parity suite pass; overhead benchmark under 5 ms on Linux/macOS and under 20 ms on Windows.
 M2. Store + index + stat cache + `paradox loop`. Accept: message parsing, dedup, skip rules, atomic writes, WAL, locking; per-OS capture and warm-scan gates plus baseline regression checks from section 12; concurrency and crash-safety tests pass.
@@ -210,8 +204,7 @@ M9. PENDING — Hardening: cross-platform CI green, README (install, quickstart,
 
 ## 14. WORKING AGREEMENT
 
-- *History:* milestones were built strictly in the order above, with a stop after each. The new owner now chooses the order.
-- Commit your own work frequently in the Paradox project repo with clear messages.
+- Build in the order above. Do not skip ahead. Commit your own work frequently in the Paradox project repo with clear messages.
 - Never touch my real repositories during development. Use only the throwaway repo.
 - When something is ambiguous but low-stakes, choose the safest option, document it in the README, and keep going. Ask me only when a decision would change what the product does.
 - At each milestone report: what was built, what tests ran and their results, benchmark numbers, known issues, and what comes next.
@@ -219,15 +212,15 @@ M9. PENDING — Hardening: cross-platform CI green, README (install, quickstart,
 
 ## Accepted amendments (October 15, 2026)
 
-*History:* M7 boundary reached October 16, 2026 (Asia/Calcutta): source
+M7 boundary reached October 16, 2026 (Asia/Calcutta): source
 e7d5442bd41a54d3108f1d21438515a9335c1695 passed every required job in full
 three-OS run 38789147982. The exact Windows binary also passed all eleven local
 Edge flows. M6 and all six core amendments are accepted with it. Implementation
-stopped there under the first author; M8 and M9 were not started. See docs/milestones/M7.md.
+has stopped at M7; M8, M9 and S remain pending. See docs/milestones/M7.md.
 
-*History:* the first author's last instruction was to stop at the accepted M7
-boundary. It no longer applies: M8 (loop UI) and M9 (release hardening) are open
-to work on. Previously
+Current owner instruction: complete and test the core amendments, finish all
+remaining M7 acceptance work, then STOP at the accepted M7 boundary. M8 (loop UI) and M9
+(release hardening) remain pending for later; do not begin them now. Previously
 closed milestones receive focused follow-up fixes and regression tests rather
 than being restarted. The storage, retention, lock contention, pass-through,
 dispatcher and deletion rules above supersede their earlier versions.
@@ -285,7 +278,7 @@ or locking. Keep fat LTO, one codegen unit, abort-on-panic and static Windows CR
 The M4 Run-on-Save entry must use `isAsync: true`. Latest watcher/message/principle
 amendments supersede older text. Close M2 after validation and continue.
 
-Build and test Rust on GitHub Actions, using Git and gh. UI development and Node/npm builds run locally with browser testing, using the existing Node version. A minimal local Rust setup is permitted only if UI work actually needs it; the large C++/Windows SDK install remains excluded. M1 accepts the Windows G3 timing exception described above. The stored observation allows 50% plus 1 ms scheduling variance, never above the OS limit. The session-only watcher is now required at M4.5 (after M4, before M5), replacing the earlier optional post-M9 proposal. Milestone order is M1, M2, M3, M4, M4.5, M5, M6, M7, M8, M9. Finished work is not restarted.
+Build and test Rust on GitHub Actions, using Git and gh. UI development and Node/npm builds run locally with browser testing, using the existing Node version. A minimal local Rust setup is permitted only if UI work actually needs it; the large C++/Windows SDK install remains excluded. Use aditya raj / Adiiitu12312 / en3my20@gmail.com for project commits. M1 accepts the Windows G3 timing exception described above. The stored observation allows 50% plus 1 ms scheduling variance, never above the OS limit. The session-only watcher is now required at M4.5 (after M4, before M5), replacing the earlier optional post-M9 proposal. Milestone order is M1, M2, M3, M4, M4.5, M5, M6, M7, M8, M9. Stop and report at each boundary. Finished work is not restarted.
 
 M4 boundary acceptance, October 15, 2026: the owner allows M4 to close with a
 documented macOS hosted-timing exception. Keep the strict 5 ms macOS CI gate,

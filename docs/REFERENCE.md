@@ -5,7 +5,8 @@ the browser. Git remains the source of truth; every Git operation uses the
 installed Git.
 
 **Status:** everything described here works and is tested on Linux, Windows and
-macOS. There is no release yet. How each part was accepted, with its measured
+macOS. The newest version is on the
+[releases page](https://github.com/Yash-Maderna/paradox/releases/latest). How each part was accepted, with its measured
 results, is in the [milestone reports](milestones) and the
 [contention benchmark](../benchmarks/pending.csv).
 
