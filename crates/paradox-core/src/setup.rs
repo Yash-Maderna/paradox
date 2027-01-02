@@ -72,8 +72,9 @@ pub fn notes_unguarded(repo: &Repo) -> Option<String> {
         return None;
     }
     let hook = hooks_dir(repo).ok()?.join("pre-commit");
-    let ours =
-        |path: &Path| runnable(path) && fs::read_to_string(path).is_ok_and(|text| text.contains(MANAGED));
+    let ours = |path: &Path| {
+        runnable(path) && fs::read_to_string(path).is_ok_and(|text| text.contains(MANAGED))
+    };
     // The tool pre-commit keeps the hook it found under this name and runs it.
     (!ours(&hook) && !ours(&hook.with_file_name("pre-commit.legacy"))).then(|| {
         "plain `git commit` does not leave private notes out: another tool replaced the Git hook; run `paradox init` again, or use `paradox commit`".to_owned()

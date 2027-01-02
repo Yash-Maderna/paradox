@@ -460,7 +460,9 @@ fn pathspec_stdin() -> Result<tempfile::NamedTempFile> {
 /// the same check for a rebase.
 pub fn note_in_rebase(args: &[OsString]) -> Option<String> {
     let index = paradox_cli::dispatch::git_subcommand_index(args)?;
-    let what = args[index].to_str().filter(|name| matches!(*name, "rebase" | "am"))?;
+    let what = args[index]
+        .to_str()
+        .filter(|name| matches!(*name, "rebase" | "am"))?;
     // Git takes shortened options too.
     let goes_on = args[index + 1..].iter().any(|arg| {
         let arg = arg.to_string_lossy();

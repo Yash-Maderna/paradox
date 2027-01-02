@@ -207,7 +207,9 @@ fn known(line: &[u8], before: &HashSet<Vec<u8>>) -> bool {
         .any(|form| line.starts_with(form))
         && (before.contains(line)
             || sign(line).is_some()
-                && before.iter().any(|old| old[..2] == line[..2] && sign(old) == sign(line)))
+                && before
+                    .iter()
+                    .any(|old| old[..2] == line[..2] && sign(old) == sign(line)))
 }
 
 const LONGEST: usize = 65_536;

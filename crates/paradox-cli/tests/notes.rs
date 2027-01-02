@@ -64,8 +64,16 @@ fn both(files: &[(&str, &str, &str)]) -> Vec<String> {
             let output = run(root, program, &["commit", "-qm", "next"]);
             assert!(output.status.success(), "{}", said(&output));
             for (name, text, expected) in files {
-                assert_eq!(git(root, &["show", &format!("HEAD:{name}")]), *expected, "{program} {name}");
-                assert_eq!(git(root, &["show", &format!(":{name}")]), *expected, "{program} {name}");
+                assert_eq!(
+                    git(root, &["show", &format!("HEAD:{name}")]),
+                    *expected,
+                    "{program} {name}"
+                );
+                assert_eq!(
+                    git(root, &["show", &format!(":{name}")]),
+                    *expected,
+                    "{program} {name}"
+                );
                 assert_eq!(fs::read(root.join(name)).unwrap(), text.as_bytes());
             }
             said(&output)
@@ -77,17 +85,49 @@ fn both(files: &[(&str, &str, &str)]) -> Vec<String> {
 fn every_note_at_the_top_is_left_out() {
     for said in both(&[
         ("a.ts", "//> new\n\n  \n//> SECRET\ncode\n", "\n  \ncode\n"),
-        ("b.sh", "#> new\n#!/bin/sh\n#> SECRET\necho\n", "#!/bin/sh\necho\n"),
+        (
+            "b.sh",
+            "#> new\n#!/bin/sh\n#> SECRET\necho\n",
+            "#!/bin/sh\necho\n",
+        ),
         ("c.ts", "//> new\n  //> SECRET\ncode\n", "code\n"),
         ("d.ts", "//> new\n//>\n//> SECRET\ncode\n", "//>\ncode\n"),
         ("e.py", "#> new\n//> SECRET\ncode\n", "code\n"),
-        ("f.ts", "//> using SECRET instead of the old key\ncode\n", "code\n"),
-        ("g.php", "\u{feff}<?php\n//> SECRET\necho 1;\n", "\u{feff}<?php\necho 1;\n"),
-        ("h.php", "<?PHP declare(strict_types=1);\n//> SECRET\necho 1;\n", "<?PHP declare(strict_types=1);\necho 1;\n"),
-        ("i.php", "#!/usr/bin/php\n<?php \n//> SECRET\necho 1;\n", "#!/usr/bin/php\n<?php \necho 1;\n"),
-        ("j.ts", "//> new\r\n\r\n//> SECRET\r\ncode\r\n", "\r\ncode\r\n"),
-        ("k.md", "<!--> new -->\n\n<!--> SECRET -->\n# Title\n", "\n# Title\n"),
-        ("l.scala", "//> using scala 3\nobject A\n", "//> using scala 3\nobject A\n"),
+        (
+            "f.ts",
+            "//> using SECRET instead of the old key\ncode\n",
+            "code\n",
+        ),
+        (
+            "g.php",
+            "\u{feff}<?php\n//> SECRET\necho 1;\n",
+            "\u{feff}<?php\necho 1;\n",
+        ),
+        (
+            "h.php",
+            "<?PHP declare(strict_types=1);\n//> SECRET\necho 1;\n",
+            "<?PHP declare(strict_types=1);\necho 1;\n",
+        ),
+        (
+            "i.php",
+            "#!/usr/bin/php\n<?php \n//> SECRET\necho 1;\n",
+            "#!/usr/bin/php\n<?php \necho 1;\n",
+        ),
+        (
+            "j.ts",
+            "//> new\r\n\r\n//> SECRET\r\ncode\r\n",
+            "\r\ncode\r\n",
+        ),
+        (
+            "k.md",
+            "<!--> new -->\n\n<!--> SECRET -->\n# Title\n",
+            "\n# Title\n",
+        ),
+        (
+            "l.scala",
+            "//> using scala 3\nobject A\n",
+            "//> using scala 3\nobject A\n",
+        ),
         ("m.ts", "//> new\ncode\n\n// real\n", "code\n\n// real\n"),
     ]) {
         assert!(said.contains("a.ts (2 lines)"), "{said}");
@@ -110,7 +150,11 @@ fn many_notes_and_very_long_ones_do_not_slip_through() {
         for program in ["git", env!("CARGO_BIN_EXE_paradox")] {
             let output = run(root, program, &["commit", "-qm", "next"]);
             assert!(!output.status.success());
-            assert!(said(&output).contains("exceeds 64 KiB"), "{}", said(&output));
+            assert!(
+                said(&output).contains("exceeds 64 KiB"),
+                "{}",
+                said(&output)
+            );
         }
     }
 }
@@ -119,7 +163,11 @@ fn many_notes_and_very_long_ones_do_not_slip_through() {
 fn what_looks_like_a_note_and_was_committed_is_named() {
     for said in both(&[
         ("a.ts", "\n//> SECRET a\n", "\n//> SECRET a\n"),
-        ("b.js", "\"use strict\"\n// > SECRET b\n", "\"use strict\"\n// > SECRET b\n"),
+        (
+            "b.js",
+            "\"use strict\"\n// > SECRET b\n",
+            "\"use strict\"\n// > SECRET b\n",
+        ),
         ("c.py", "//> SECRET c\n", "//> SECRET c\n"),
         ("d.csv", "#> SECRET d\n", "#> SECRET d\n"),
     ]) {
@@ -127,7 +175,11 @@ fn what_looks_like_a_note_and_was_committed_is_named() {
             assert!(said.contains(name), "{name}: {said}");
         }
         assert_eq!(said.matches("was committed too").count(), 4, "{said}");
-        assert_eq!(said.matches("commit --amend --no-edit").count(), 1, "{said}");
+        assert_eq!(
+            said.matches("commit --amend --no-edit").count(),
+            1,
+            "{said}"
+        );
     }
     // The check after the commit also runs when the one before was skipped.
     let folder = project(&[]);
@@ -135,7 +187,11 @@ fn what_looks_like_a_note_and_was_committed_is_named() {
     fs::write(root.join("a.ts"), "//> SECRET\ncode\n").unwrap();
     git(root, &["add", "-A"]);
     let output = run(root, "git", &["commit", "-qnm", "next"]);
-    assert!(said(&output).contains("line 1 of a.ts"), "{}", said(&output));
+    assert!(
+        said(&output).contains("line 1 of a.ts"),
+        "{}",
+        said(&output)
+    );
     // Nothing new, so nothing to say; and it can be taken back as it says.
     fs::write(root.join("b.ts"), "b\n").unwrap();
     git(root, &["add", "b.ts"]);
@@ -169,7 +225,10 @@ fn real_content_that_looks_like_a_note_stays() {
     fs::write(root.join("b.sql"), "--> statement-breakpoint\nselect 2;\n").unwrap();
     git(root, &["mv", "moved.R", "new.R"]);
     git(root, &["commit", "-qam", "next"]);
-    assert_eq!(git(root, &["show", "HEAD:out.R"]), "#> [1] 3\n#> [1] 5\ny\n");
+    assert_eq!(
+        git(root, &["show", "HEAD:out.R"]),
+        "#> [1] 3\n#> [1] 5\ny\n"
+    );
     assert_eq!(git(root, &["show", "HEAD:new.R"]), "#> [1] 9\nx\n");
     assert_eq!(
         git(root, &["show", "HEAD:b.sql"]),
@@ -185,7 +244,11 @@ fn real_content_that_looks_like_a_note_stays() {
     git(root, &["switch", "-q", "main"]);
     fs::write(root.join("first.txt"), "ours\n").unwrap();
     git(root, &["commit", "-qam", "ours"]);
-    assert!(!run(root, "git", &["merge", "-q", "theirs"]).status.success());
+    assert!(
+        !run(root, "git", &["merge", "-q", "theirs"])
+            .status
+            .success()
+    );
     fs::write(root.join("first.txt"), "//> SECRET\nboth\n").unwrap();
     git(root, &["add", "first.txt"]);
     git(root, &["commit", "-qm", "merged"]);

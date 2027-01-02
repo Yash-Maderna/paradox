@@ -514,7 +514,12 @@ fn committed_notes(repo: &Repo) -> Result<Vec<Leftover>> {
         }
         let older: HashSet<_> = older
             .iter()
-            .flat_map(|old| String::from_utf8_lossy(old).lines().map(|l| l.trim().to_owned()).collect::<Vec<_>>())
+            .flat_map(|old| {
+                String::from_utf8_lossy(old)
+                    .lines()
+                    .map(|l| l.trim().to_owned())
+                    .collect::<Vec<_>>()
+            })
             .collect();
         lines.retain(|(_, text)| !older.contains(text));
         if let Some((line, text)) = lines.into_iter().next() {
@@ -543,8 +548,8 @@ pub fn note_warning(repo: &Repo) -> Result<Option<String>> {
     let mut again = String::new();
     for note in notes.iter().take(SHOWN) {
         let path = Path::new(&note.path);
-        let first = crate::message::misplaced(path, note.text.as_bytes())
-            .filter(|_| note.line == 1);
+        let first =
+            crate::message::misplaced(path, note.text.as_bytes()).filter(|_| note.line == 1);
         if let Some((used, right)) = first {
             said += &format!(
                 "paradox: the first line of {} was committed too: \"{used}\" is not a note in this kind of file. Use \"{right}\" there.\n",
@@ -582,7 +587,10 @@ pub fn note_warning(repo: &Repo) -> Result<Option<String>> {
         }
     }
     if notes.len() > SHOWN {
-        said += &format!("paradox: {} more files have such a line\n", notes.len() - SHOWN);
+        said += &format!(
+            "paradox: {} more files have such a line\n",
+            notes.len() - SHOWN
+        );
     }
     let line = if notes.len() == 1 {
         "that line"
@@ -833,7 +841,11 @@ fn staged_notes(repo: &Repo, index: Option<&Path>) -> Result<Vec<StagedNote>> {
         // Real content can look like a note in some kinds of file. What a
         // version in Git already begins with is no private note.
         let mut older = vec![before.as_bytes().to_vec()];
-        let of = |file: &[u8]| Path::new(&*String::from_utf8_lossy(file)).extension().map(ToOwned::to_owned);
+        let of = |file: &[u8]| {
+            Path::new(&*String::from_utf8_lossy(file))
+                .extension()
+                .map(ToOwned::to_owned)
+        };
         older.extend(
             removed
                 .iter()
