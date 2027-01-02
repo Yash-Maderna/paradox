@@ -438,3 +438,83 @@ fn what_was_staged_counts_and_merges_are_looked_at() {
     assert!(said(&output).contains("SECRET two"), "{}", said(&output));
     assert!(!said(&output).contains("colleague"), "{}", said(&output));
 }
+
+#[test]
+fn a_note_below_a_line_that_stays_is_named() {
+    let old = [
+        ("a.ts", "#> old\nx\n", "#> old\n#> SECRET\nx\n"),
+        ("b.lua", "--> old\nx\n", "--> old\n--> SECRET\nx\n"),
+        ("c.css", "/*> old */\nx\n", "/*> old */\n/*>SECRET*/\nx\n"),
+        ("d.R", "#> [1] 3\nx\n", "#> [1] 3\n\n#> SECRET\nx\n"),
+        ("e.R", "#> old\nx\n", "#> new\n#> old\n#> SECRET\nx\n"),
+    ];
+    for (name, before, after) in old {
+        let folder = project(&[(name, before)]);
+        let root = folder.path();
+        fs::write(root.join(name), after).unwrap();
+        let output = run(root, "git", &["commit", "-qam", "next"]);
+        assert!(
+            said(&output).contains("SECRET"),
+            "{name}: {}",
+            said(&output)
+        );
+    }
+    both(&[("a.py", "#> [1] SECRET\nx\n", "x\n")]);
+}
+
+#[test]
+fn renaming_many_files_keeps_their_first_lines() {
+    let folder = project(&[]);
+    let root = folder.path();
+    fs::create_dir(root.join("old")).unwrap();
+    for number in 0..130 {
+        fs::write(
+            root.join(format!("old/{number}.ts")),
+            format!("//> real {number}\ncode\n"),
+        )
+        .unwrap();
+    }
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qnm", "real"]);
+    git(root, &["mv", "old", "new"]);
+    let output = run(root, "git", &["commit", "-qm", "moved"]);
+    assert_eq!(said(&output), "");
+    for number in 0..130 {
+        assert_eq!(
+            git(root, &["show", &format!("HEAD:new/{number}.ts")]),
+            format!("//> real {number}\ncode\n")
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_way_back_does_not_take_other_files_along() {
+    for program in ["git", env!("CARGO_BIN_EXE_paradox")] {
+        let folder = project(&[("d.tsx", "base\n")]);
+        let root = folder.path();
+        for name in ["[id].tsx", ":c.tsx"] {
+            fs::write(root.join(name), "x\n//> SECRET\n").unwrap();
+        }
+        git(root, &["add", "-A"]);
+        let text = said(&run(root, program, &["commit", "-qm", "next"]));
+        let line = text
+            .lines()
+            .find(|line| line.contains("--amend --no-edit"))
+            .unwrap_or_else(|| panic!("{text}"));
+        for name in ["[id].tsx", ":c.tsx"] {
+            fs::write(root.join(name), "x\n").unwrap();
+        }
+        fs::write(root.join("d.tsx"), "not yet\n").unwrap();
+        let args: Vec<_> = line
+            .split_whitespace()
+            .skip(1)
+            .map(|word| word.trim_matches('\''))
+            .collect();
+        let output = px(root, &args);
+        assert!(output.status.success(), "{args:?} {}", said(&output));
+        assert_eq!(git(root, &["show", "HEAD:[id].tsx"]), "x\n");
+        assert_eq!(git(root, &["show", "HEAD::c.tsx"]), "x\n");
+        assert_eq!(git(root, &["show", "HEAD:d.tsx"]), "base\n");
+    }
+}

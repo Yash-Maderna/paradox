@@ -580,7 +580,7 @@ pub fn note_warning(repo: &Repo, in_hook: bool) -> Result<Option<String>> {
                 _ if crate::message::marker_range(path, note.text.as_bytes()).is_some()
                     && note.line == 1 =>
                 {
-                    "It was not left out, for example because of --no-verify.".to_owned()
+                    "It was not left out. If everybody may read it, leave it there.".to_owned()
                 }
                 Some(right) => {
                     format!("Only notes at the very top, written as \"{right}\", are left out.")
@@ -593,13 +593,21 @@ pub fn note_warning(repo: &Repo, in_hook: bool) -> Result<Option<String>> {
             );
         }
         // The command has to work from the folder the person is in.
+        // Git reads some signs in a name as a pattern for others.
+        let plain = |c: char| c.is_alphanumeric() || "/._-".contains(c);
         let path = match path.strip_prefix(&repo.prefix) {
-            Ok(path) if !in_hook && !note.path.starts_with('-') && !path.starts_with("-") => {
+            Ok(path)
+                if !in_hook
+                    && !path.to_string_lossy().starts_with('-')
+                    && path
+                        .to_string_lossy()
+                        .chars()
+                        .all(|c| plain(c) || matches!(c, '\\' | ' ')) =>
+            {
                 path.to_string_lossy().replace('\\', "/")
             }
-            _ => format!(":(top){}", note.path),
+            _ => format!(":(top,literal){}", note.path),
         };
-        let plain = |c: char| c.is_alphanumeric() || "/._-:".contains(c);
         again.push(' ');
         if path.chars().all(plain) {
             again.push_str(&path);
@@ -862,9 +870,14 @@ fn staged_notes(repo: &Repo, index: Option<&Path>) -> Result<Vec<StagedNote>> {
         // Real content can look like a note in some kinds of file. What a
         // version in Git already begins with is no private note.
         let mut older = vec![before.as_bytes().to_vec()];
+        // Most of them stand for a renamed file; the likely ones come first.
+        let file = |name: &[u8]| name.rsplit(|byte| *byte == b'/').next().map(<[u8]>::to_vec);
+        let likely = |(gone, was): &&(&[u8], &str)| *was == oid || file(gone) == file(name);
         older.extend(
             removed
                 .iter()
+                .filter(likely)
+                .chain(removed.iter().filter(|other| !likely(other)))
                 .take(100)
                 .map(|(_, oid)| oid.as_bytes().to_vec()),
         );
