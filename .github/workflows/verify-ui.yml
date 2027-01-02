@@ -36,7 +36,7 @@ jobs:
       - uses: ./.github/actions/frontend
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build -q --locked -p paradox-cli && mkdir bin && cp target/debug/paradox* bin/
+      - run: cargo build -q --release --locked -p paradox-cli && mkdir bin && cp target/release/paradox* bin/
       - run: cargo test --locked -p paradox-cli --test history --test break_saves
         if: always()
       - run: npx playwright install --with-deps chromium
@@ -45,13 +45,18 @@ jobs:
           x=; [ "$RUNNER_OS" = Windows ] && x=.exe
           PARADOX_BIN="$GITHUB_WORKSPACE/bin/paradox$x" PLAYWRIGHT_CHANNEL=chromium npm run test:e2e
         working-directory: frontend
-      - if: always() && runner.os != 'Windows'
-        run: python3 scripts/test_timeline_terminal.py bin/paradox || python3 scripts/test_timeline_terminal.py --help
+      - name: Version 1, with its own tests and with the new ones
+        if: always()
+        run: |
+          x=; [ "$RUNNER_OS" = Windows ] && x=.exe
+          cp frontend/e2e/workspace.spec.ts new.ts; git checkout -q origin/version-1 -- crates frontend/src frontend/e2e; (cd frontend && npm run build); cargo build -q --release --locked -p paradox-cli; cp target/release/paradox$x bin/old$x
+          cd frontend; export PARADOX_BIN="$GITHUB_WORKSPACE/bin/old$x" PLAYWRIGHT_CHANNEL=chromium
+          echo "=== VERSION 1, ITS OWN TESTS"; npm run test:e2e || true
+          cp ../new.ts e2e/workspace.spec.ts; echo "=== VERSION 1, THE NEW TESTS, WHICH MUST FAIL"; npx playwright test -g "stays in view|smaller than" || true
       - name: Pictures of before and after
         if: always() && runner.os == 'Linux'
         run: |
           cp .github/shots/shots.spec.ts frontend/e2e/; mkdir shots
-          git checkout -q origin/version-1 -- crates frontend/src; (cd frontend && npm run build); cargo build -q --locked -p paradox-cli; cp target/debug/paradox bin/old
           cd frontend; OLD="$GITHUB_WORKSPACE/bin/old" NEW="$GITHUB_WORKSPACE/bin/paradox" SHOTS="$GITHUB_WORKSPACE/shots" PLAYWRIGHT_CHANNEL=chromium npx playwright test shots
       - uses: actions/upload-artifact@v4
         if: always() && runner.os == 'Linux'

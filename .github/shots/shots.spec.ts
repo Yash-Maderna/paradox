@@ -3,6 +3,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', NO_COLOR: undefined, TERM: 'xterm' } as NodeJS.ProcessEnv
 for (const [name, binary] of [['now', process.env.OLD!], ['after', process.env.NEW!]]) test(name, async ({ page }) => {
   test.setTimeout(180_000)
@@ -13,10 +14,13 @@ for (const [name, binary] of [['now', process.env.OLD!], ['after', process.env.N
   run('git', 'init', '-q', '-b', 'main'); run('git', 'config', 'user.name', 'Sam'); run('git', 'config', 'user.email', 'sam@example.invalid')
   const body = (n: number) => Array.from({ length: 14 }, (_, i) => `export const step${i} = ${i === 4 ? n : i}`).join('\n') + '\n'
   for (const file of ['cart', 'menu', 'orders', 'prices', 'a-really-long-file-name-that-goes-on', 'login', 'table', 'kitchen']) put(`src/${file}.ts`, body(0))
-  run('git', 'add', '-A'); run('git', 'commit', '-qm', 'Open the shop')
+  run('git', 'add', '-A'); execFileSync('git', ['commit', '-qm', 'Open the shop'], { cwd: root, env: { ...env, GIT_COMMITTER_DATE: new Date(Date.now() - 7_500_000).toISOString(), GIT_AUTHOR_DATE: new Date(Date.now() - 7_500_000).toISOString() } })
   put('src/cart.ts', '//> fix login\n' + body(1)); run(binary, 'loop', 'src/cart.ts')
   put('src/cart.ts', body(2)); run(binary, 'loop', 'src/cart.ts'); run(binary, 'pin', '1')
   put('src/cart.ts', '//> new total\n' + body(3)); run(binary, 'loop', 'src/cart.ts'); run(binary, 'rewind', 'src/cart.ts', '2')
+  const db = new DatabaseSync(join(root, '.git/paradox/index.sqlite3'))
+  for (const [id, minutes] of [[1, 96], [2, 35], [3, 10], [4, 2]]) db.prepare('UPDATE loops SET ts=ts-?*60000 WHERE id=?').run(minutes, id)
+  db.close()
   const list = (p: string) => run('script', '-qec', `${p} loops src/cart.ts`, '/dev/null')
   writeFileSync(join(out, `list-${name}.txt`), list(binary))
   for (const file of ['menu', 'orders', 'prices', 'a-really-long-file-name-that-goes-on', 'login', 'table', 'kitchen']) put(`src/${file}.ts`, body(9))
