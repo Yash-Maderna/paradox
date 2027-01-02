@@ -55,9 +55,10 @@ is needed before `paradox` is found, use the printed full path until then, and a
 the user to run the line the script printed: editors and Claude Code call `paradox`
 by its name, and save nothing until they find it. Some terminals do not read the
 file named in that line. The program is normally `~/.local/bin/paradox`, on Windows
-`%LOCALAPPDATA%\Programs\Paradox\paradox.exe`. If you are not allowed
-to run the script, give the user the lines above to run themselves. If it stops, show
-the user its message. Do not work around a failed check.
+`%LOCALAPPDATA%\Programs\Paradox\paradox.exe`.
+
+If you are not allowed to run the script, give the user the lines above to run
+themselves. If it stops, show the user its message. Do not work around a failed check.
 
 ## 3. Set up a project
 
@@ -118,6 +119,10 @@ paradox rewind src/cart.ts undo
 3. Ask, unless the user already named this exact step or told you not to ask.
 4. Go back. Only this file changes, and its present state is saved first.
 5. Read the file to check it, and say that `undo` brings the other version back.
+
+The user may have changed a file by hand after you did. Look for versions newer than
+your own edit before you go back, also when it is about many files: go back only in the
+files you changed, keep the user's lines, and tell them.
 
 To put every file back to a time of day, `paradox rewind --at 14:30` shows the full
 list and waits for `yes`. Show the user that list and get a clear yes before you
