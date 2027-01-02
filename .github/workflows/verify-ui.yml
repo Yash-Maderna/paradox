@@ -1,19 +1,29 @@
-name: Old watcher, changed tests
+name: Windows again and again
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  trial:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-15-intel]
-    timeout-minutes: 30
+  plain:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: second-night }
+      - uses: ./.github/actions/frontend
+      - uses: dtolnay/rust-toolchain@stable
+      - shell: bash
+        run: |
+          git log -1 --oneline; cargo test -p paradox-cli --test watch --no-run
+          for n in $(seq 40); do timeout 300 cargo test -q -p paradox-cli --test watch > o.txt 2>&1 && grep -a "^test result" o.txt || { echo "ROUND $n FAILED"; cat o.txt; }; done
+  steps:
+    runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/frontend
       - uses: dtolnay/rust-toolchain@stable
       - shell: bash
-        run: cargo test -p paradox-cli --test watch held_back -- --test-threads 1
+        run: |
+          git log -1 --oneline; cargo test -p paradox-cli --test watch --no-run
+          for n in $(seq 40); do timeout 300 cargo test -q -p paradox-cli --test watch > o.txt 2>&1 && grep -a "^test result" o.txt || { echo "ROUND $n FAILED"; cat o.txt; }; done
