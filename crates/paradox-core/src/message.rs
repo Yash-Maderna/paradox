@@ -127,7 +127,7 @@ pub fn marker<'a>(path: &Path, bytes: &'a [u8]) -> Option<&'a str> {
     };
     let value = value.trim_start();
     let directive = opening == "//>" && scala(path) && value.starts_with("using ");
-    (comment_style(path, opening) && !directive).then_some(value)
+    (comment_style(path, opening) && !directive && !content(opening, value)).then_some(value)
 }
 
 pub fn label(path: &Path, current: &[u8], previous: &[u8]) -> (String, bool) {
@@ -168,46 +168,52 @@ fn is_note(path: &Path, line: &[u8]) -> bool {
     marker(path, line.as_bytes()).is_some_and(|text| !text.trim().is_empty())
 }
 
-/// Probably meant as a note, but not written as one in this kind of file, or
-/// not at its start.
+/// Lines of other programs that only look like notes: output in R, the
+/// separator of Drizzle's migrations, documentation in MATLAB.
+fn content(opening: &str, text: &str) -> bool {
+    match opening {
+        "#>" => text.strip_prefix('[').is_some_and(|rest| {
+            rest.split_once(']')
+                .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        }),
+        "--" => text.trim_end() == "statement-breakpoint",
+        "%>" => text.starts_with('@'),
+        _ => false,
+    }
+}
+
+/// Probably meant as a note, but not at the top, or in the wrong form.
 fn suspicious(path: &Path, line: &[u8]) -> bool {
     let line = String::from_utf8_lossy(line);
     let line = line.trim_start();
+    if let Some(rest) = line.strip_prefix("//>") {
+        let rest = rest.trim_start();
+        return !rest.is_empty() && !(scala(path) && rest.starts_with("using "));
+    }
     let styles = comment_styles(path);
-    let rest = ["///>", "// >", "//>", "#>", "/*>", "<!-->"]
-        .iter()
-        .find_map(|form| line.strip_prefix(form))
-        .or_else(|| {
-            [("-->", "--"), ("-- >", "--"), (";>", ";>"), ("%>", "%>")]
-                .iter()
-                .filter(|(_, style)| styles.contains(style))
-                .find_map(|(form, _)| line.strip_prefix(form))
-        });
-    rest.is_some_and(|rest| {
-        rest.starts_with(char::is_whitespace)
-            && rest.trim_start().starts_with(char::is_alphabetic)
-            && !(scala(path) && rest.trim_start().starts_with("using "))
-    })
-}
-
-/// Lines that are content in some files, such as output in R or arrows in SQL.
-/// They are known when the file already began with them, in a version in Git.
-fn known(line: &[u8], before: &HashSet<Vec<u8>>) -> bool {
-    let sign = |line: &[u8]| {
-        let rest = line.strip_prefix(b"--").unwrap_or(line).trim_ascii_start();
-        let sign = rest
-            .get(rest.iter().position(|byte| *byte == b'>')? + 1..)?
-            .trim_ascii_start()
-            .first()
-            .copied()?;
-        (!sign.is_ascii_alphanumeric()).then_some(sign)
+    let kind = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let form = ["/*>", "<!-->", "#>", ";>", "%>", "-->"]
+        .into_iter()
+        .find(|form| line.starts_with(form));
+    let usual = match form {
+        Some("/*>" | "<!-->") => true,
+        // Shown output and prompts look like this in these.
+        Some("#>") => styles.contains(&"#>") && !matches!(&*kind, "r" | "rmd" | "qmd" | "rs" | "ts" | "js"),
+        Some("-->") => matches!(&*kind, "sql" | "psql" | "mysql" | "pgsql" | "ddl"),
+        Some(other) => styles.contains(&other),
+        None => false,
     };
-    [b"#>".as_slice(), b"--", b"%>", b";>"]
-        .iter()
-        .any(|form| line.starts_with(form))
-        && (before.contains(line)
-            || sign(line).is_some()
-                && before.iter().any(|old| old[..2] == line[..2] && sign(old) == sign(line)))
+    usual
+        && form.is_some_and(|form| {
+            let rest = &line[form.len()..];
+            rest.starts_with(char::is_whitespace)
+                && rest.trim_start().starts_with(char::is_alphabetic)
+                && !content(if form == "-->" { "--" } else { form }, rest.trim_start())
+        })
 }
 
 const LONGEST: usize = 65_536;
@@ -251,8 +257,11 @@ pub fn notes(
             continue;
         }
         let below = !found.is_empty();
-        if is_note(path, line) || below && suspicious(path, line) {
-            if known(line, before) {
+        // Below a note an indented one counts too. Only whole comment lines go.
+        let text = if below { line.trim_ascii_start() } else { line };
+        if is_note(path, text) {
+            // What a version in Git already has is not private.
+            if before.contains(line) {
                 break;
             }
             found.push(range);
@@ -266,13 +275,17 @@ pub fn notes(
     Ok(found)
 }
 
-/// The note lines a version in Git begins with.
-pub fn top_lines(path: &Path, bytes: &[u8]) -> HashSet<Vec<u8>> {
-    notes(path, bytes, true, &HashSet::new())
-        .unwrap_or_default()
-        .into_iter()
-        .map(|range| without_ending(&bytes[range]).to_vec())
-        .collect()
+/// The lines near the start of a version in Git.
+pub fn first_lines(bytes: &[u8]) -> HashSet<Vec<u8>> {
+    let bytes = &bytes[..bytes.len().min(LONGEST)];
+    let mut at = if bytes.starts_with(BOM) { BOM.len() } else { 0 };
+    let mut lines = HashSet::new();
+    while at < bytes.len() {
+        let end = line_end(&bytes[at..]).map_or(bytes.len(), |i| at + i + 1);
+        lines.insert(without_ending(&bytes[at..end]).to_vec());
+        at = end;
+    }
+    lines
 }
 
 /// Lines near the start that look like notes and were not taken out, with
@@ -305,7 +318,9 @@ pub fn leftovers(path: &Path, bytes: &[u8]) -> Vec<(usize, String)> {
         }
         let end = line_end(&bytes[at..]).map_or(bytes.len(), |i| at + i + 1);
         let line = without_ending(&bytes[at..end]);
-        if suspicious(path, line) || at == message && is_note(path, line) {
+        if suspicious(path, line)
+            || at == message && (is_note(path, line) || misplaced(path, line).is_some())
+        {
             found.push((number, String::from_utf8_lossy(line).trim().to_owned()));
         }
         at = end;
@@ -423,6 +438,13 @@ mod tests {
             );
         }
         assert!(marker(Path::new("a.ts"), b"//> using the old key").is_some());
+        for (path, text) in [
+            ("out.R", "#> [1] 3"),
+            ("a.sql", "--> statement-breakpoint"),
+            ("a.m", "%> @file a.m"),
+        ] {
+            assert_eq!(marker(Path::new(path), text.as_bytes()), None, "{path}");
+        }
         let text = "\u{feff}//> note\ncode\n".as_bytes();
         assert_eq!(marker_range(Path::new("a.ts"), text), Some(3..12));
     }
