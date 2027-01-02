@@ -438,7 +438,9 @@ disable idle exit. Only folders with tracked files are watched, never
 `node_modules`, `target`, `dist`, `build`, `out` or `.next`, and no files that
 `.gitignore` names; `--status` says how many tracked files that leaves out, and
 `paradox loop` still saves them. There is a
-300 ms per-file debounce and bulk-operation protection. Linux users get an exact
+300 ms per-file debounce. When more than 50 files change at once, such as on a
+branch switch, they are saved together after one quiet second, at the latest after
+eight; a version that stands for less than that time in such a moment is not kept. Linux users get an exact
 coverage warning if the inotify watch limit is too low; `--status` repeats it. Raise
 `fs.inotify.max_user_watches` with `sysctl` as the warning describes.
 A file that changes all the time is still saved every few seconds, and stopping
