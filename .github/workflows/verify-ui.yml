@@ -53,9 +53,9 @@ jobs:
         if: always() && runner.os == 'Linux'
         run: |
           x=; [ "$RUNNER_OS" = Windows ] && x=.exe
-          cp frontend/e2e/workspace.spec.ts new.ts; git checkout -q origin/version-1 -- crates frontend/src frontend/e2e; (cd frontend && npm run build); cargo build -q --release --locked -p paradox-cli; cp target/release/paradox$x bin/old$x
+          cp frontend/e2e/workspace.spec.ts new.ts; git checkout -q 4434585 -- crates frontend/src frontend/e2e; (cd frontend && npm run build); cargo build -q --release --locked -p paradox-cli; cp target/release/paradox$x bin/old$x
           cd frontend; export PARADOX_BIN="$GITHUB_WORKSPACE/bin/old$x" PLAYWRIGHT_CHANNEL=chromium
-          cp ../new.ts e2e/workspace.spec.ts; echo "=== VERSION 1, THE NEW TESTS, WHICH MUST FAIL"; npx playwright test -g "in view together|smaller than" || true
+          cp ../new.ts e2e/workspace.spec.ts; echo "=== THE STATE BEFORE, WHICH MUST FAIL"; npx playwright test -g "in view together" || true
       - name: Pictures of before and after
         if: always() && runner.os == 'Linux'
         run: |
