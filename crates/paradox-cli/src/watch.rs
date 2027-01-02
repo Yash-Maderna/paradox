@@ -221,7 +221,9 @@ pub fn run(args: &[OsString], index: usize) -> Result<i32> {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            command.creation_flags(0x00000008 | 0x00000200);
+            // A hidden console of its own. Without any, Windows would open a new
+            // one for every call of Git, which is slow and can be seen.
+            command.creation_flags(0x0800_0000 | 0x0000_0200);
         }
         paradox_core::watch::wait_started(&repo, &token, || {
             #[cfg(windows)]
