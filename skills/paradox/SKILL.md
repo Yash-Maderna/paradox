@@ -94,9 +94,9 @@ After creating a file, run `paradox track <file>`. New files are not covered bef
 that. Never track files that hold passwords or keys.
 
 You may put a short note on the first line of a file you edit, for example
-`//> fix the total` (`#>` in Python or shell, `/*> ... */` in CSS, `<!--> ... -->` in
-HTML). It becomes the name of that version, and Paradox keeps it out of commits.
-Do not add one to JSON or to a kind of file not named here: it would be committed.
+`//> fix the total` (`#>` in Python or shell, `/*> ... */` in CSS). It becomes the name
+of that version, and Paradox keeps it out of commits. Do not add one to HTML, where a
+browser shows it on the page, or to JSON or a kind of file not named here.
 
 ## 5. Go back
 

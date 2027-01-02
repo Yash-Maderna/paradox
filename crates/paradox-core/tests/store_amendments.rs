@@ -249,6 +249,6 @@ fn cap_protects_every_files_newest_loop_and_warns_when_it_cannot_fit() {
     assert!(
         fs::read_to_string(store.repo.store.join("log"))
             .unwrap()
-            .contains("newest per-file")
+            .contains("newest of each file")
     );
 }

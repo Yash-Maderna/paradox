@@ -178,7 +178,7 @@ pub fn run(args: &[OsString], index: usize) -> Result<i32> {
                     if paradox_core::setup::installed(&repo) {
                         "To start it: paradox watch --background"
                     } else {
-                        "Paradox is not set up in this project. To set it up: paradox init"
+                        "Paradox is not set up in this project; `paradox init` does that. Only the watcher: paradox watch --background"
                     }
                 );
             }

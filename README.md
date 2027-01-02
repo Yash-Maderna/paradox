@@ -23,7 +23,7 @@ It asks before it installs anything. To install it yourself, follow the [newest 
 - **Shows Git in the browser.** Branches, merges, rebases, stashes, blame and conflicts, with a confirmation before anything destructive.
 - **Keeps secrets out.** Files whose names are on the secrets list (such as `.env`), binary files and files over 2 MiB are never stored. A password typed into an ordinary file is stored like any other text.
 - **Cleans up after itself.** Old versions are removed after commits and when 500 MB are in use. `paradox pin NUMBER` keeps one for good.
-- **Lets you write notes to yourself.** A first line such as `//> fix login` (`#> fix login` in Python) names the saved version. It stays in your file, and `paradox commit` leaves it out, with any older notes below it. Git then still shows the file as changed, because the note is only in your copy; that is normal. In Markdown and HTML write `<!--> fix login -->`. See below what can still let a note out.
+- **Lets you write notes to yourself.** A first line such as `//> fix login` (`#> fix login` in Python) names the saved version. It stays in your file, and `paradox commit` leaves it out, with any older notes below it. Git then still shows the file as changed, because the note is only in your copy; that is normal. In Markdown and HTML write `<!--> fix login -->`; a browser shows that on your page until you take it out. See below what can still let a note out.
 
 ```text
 paradox init                             set it up for VS Code, Cursor and Claude Code
