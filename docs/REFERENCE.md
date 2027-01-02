@@ -156,17 +156,24 @@ The simulated power cuts run on Linux (ext4, XFS, btrfs). For macOS the order of
 steps is checked, and for Windows only ended programs; no plug was ever pulled.
 
 Messages use `//>`, `#>`, `-->`, `-- >`, `;>`, `%>`, `/*> message */` or
-`<!--> message -->` on the first line. Shebang and standalone `<?php` files use
-line two. Closed markers must end on that line; code after a closing delimiter
+`<!--> message -->` on the first line. After `#!` and `<?php` lines it is the next
+line. Closed markers must end on that line; code after a closing delimiter
 is not a marker. Many kinds of file accept only their own forms:
 `#>` is a note in Python but text in Markdown, and `.txt` files accept only `//>`.
 In kinds that Paradox does not know, and in C-like languages, `//>`, `#>`, `/*>`
 and `<!-->` all count, and that line is left out of commits.
-Notes that stand together at the top are all left out of a commit; only the first names
-the version.
-After `paradox commit`, a new first line such as `//> text` in a Python file is named with
-the right form and a way to take it back; plain `git commit` does not give this warning.
-Scala's `//> using` and markers without text are left alone. An unchanged message line gets an automatic diff label instead.
+Notes that stand together at the top are all left out of a commit, also with empty lines,
+`#!` or `<?php` between them; only the first names the version. Below such a note, a line
+that is indented or has the wrong form for its kind of file counts as a note too. Output
+in R (`#> [1] 3`) and arrows in SQL can look the same: a line with which the file already
+begins in Git stays, a new one is left out with the note, and the message says how many
+lines. Nothing in your own file changes.
+After every commit Paradox looks at the first 20 lines of the changed files. A new line
+that looks like a note is named, with the command that takes it back before a push. It
+cannot do so for merge commits, for files larger than that start, behind a Git filter that
+packs the file, or where no hook runs (`git am`, a clone without `paradox init`).
+In Scala and Java `//> using` is real content and is committed; so are markers
+without text. An unchanged message line gets an automatic diff label instead.
 JSON always gets an automatic label. No working file is edited by capture.
 Loop storage requires UTF-8 paths. Repository paths containing line breaks are
 refused because discovery output would be ambiguous; Git pass-through still
@@ -277,7 +284,8 @@ Commit auto-stages everything, or only the supplied paths. Git prepares the comm
 normally; Paradox then strips valid message lines from the staged bytes while
 preserving modes and all remaining bytes. Working files keep their message lines,
 so Git can report them modified after commit. Capture failures are logged;
-stripping errors stop the commit to prevent message leakage. `paradox commit
+stripping errors, and a project folder Paradox cannot read, stop the commit to prevent
+message leakage. `paradox commit
 --no-verify` skips user pre-commit/commit-msg checks while still stripping; raw
 `git commit --no-verify` retains Git's normal hook-bypass behavior. A normal raw
 Git commit uses the installed stripping and retention hooks.
@@ -403,7 +411,9 @@ that repository on exit. It enforces the same stored per-OS ceiling.
 Rebase conflict continuation has one safety restriction: remove any first-line
 note from each resolved working file and stage it again before using
 Continue. The browser page and `paradox rebase --continue` check this; plain
-`git rebase --continue` commits what was staged, including a marker. They refuse a file with a note without changing files or the
+`git rebase --continue` commits what was staged, including a marker. So does plain
+`git am --continue`; `paradox am --continue` stops first. In the `edit` step of
+`git rebase -i`, commit with `--amend` before you continue. They refuse a file with a note without changing files or the
 index, because Git requires working/index equality and may select its commit
 tree before running commit hooks. A rebase `prepare-commit-msg` hook that changes
 what is staged also stops the browser page; that user hook may already
