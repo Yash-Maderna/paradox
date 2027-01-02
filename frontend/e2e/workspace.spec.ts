@@ -352,6 +352,7 @@ test('the Commit button stays in view in small windows, and every file can be re
       expect(await inView(height), `${theme} ${width}x${height}, long message`).toBe(true)
       await message.evaluate(element => { element.style.height = '' })
       // With the keyboard, too, a file is scrolled to where it can be seen.
+      await last.evaluate(element => element.blur())
       await last.focus()
       const file = (await last.boundingBox())!, list = (await page.locator('.changes-files').boundingBox())!, form = (await page.locator('.commit-form').boundingBox())!
       expect(file.y + file.height, `${theme} ${width}x${height}, last file`).toBeLessThanOrEqual(Math.min(list.y + list.height, form.y) + 1)
