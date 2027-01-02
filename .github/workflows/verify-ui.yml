@@ -48,7 +48,7 @@ jobs:
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 0, ref: 45acc0a65c1cf62bbf302a0da08ef4932fda203a }
+        with: { fetch-depth: 0, ref: d6818314b741682cb056839423fa682eb5c169ab }
       - run: git log -1 --format='TESTED %H'
       - uses: ./.github/actions/frontend
       - uses: dtolnay/rust-toolchain@stable
