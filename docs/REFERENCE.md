@@ -162,6 +162,8 @@ is not a marker. Many kinds of file accept only their own forms:
 `#>` is a note in Python but text in Markdown, and `.txt` files accept only `//>`.
 In kinds that Paradox does not know, and in C-like languages, `//>`, `#>`, `/*>`
 and `<!-->` all count, and that line is left out of commits.
+Notes that stand together at the top are all left out of a commit; only the first names
+the version.
 After `paradox commit`, a new first line such as `//> text` in a Python file is named with
 the right form and a way to take it back; plain `git commit` does not give this warning.
 Scala's `//> using` and markers without text are left alone. An unchanged message line gets an automatic diff label instead.
