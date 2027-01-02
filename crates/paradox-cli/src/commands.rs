@@ -168,9 +168,8 @@ pub fn run(args: &[OsString], index: usize) -> i32 {
 
 /// A word of a command as the person would have to type it.
 fn typed(word: &str) -> String {
-    let plain = |c: char| {
-        c.is_alphanumeric() || "-_./:+,@%".contains(c) || cfg!(windows) && c == '\\'
-    };
+    let plain =
+        |c: char| c.is_alphanumeric() || "-_./:+,@%".contains(c) || cfg!(windows) && c == '\\';
     if !word.is_empty() && word.chars().all(plain) {
         word.to_owned()
     } else if cfg!(windows) {
@@ -228,7 +227,10 @@ fn print_loops(store: LoopStore, path: &str, globals: &[OsString], file: &Path) 
             &format!("Saved versions of {}, newest first", printable(path))
         )
     )?;
-    let heading = format!("{:>number$}  {:<19}  {:<wide$}  What", "No.", "Saved at", "Ago");
+    let heading = format!(
+        "{:>number$}  {:<19}  {:<wide$}  What",
+        "No.", "Saved at", "Ago"
+    );
     writeln!(text, "{}", paint("2", &heading))?;
     for (record, ago) in records.iter().zip(&ago) {
         let what = match record.message.as_str() {

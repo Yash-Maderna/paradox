@@ -371,21 +371,24 @@ fn the_list_of_versions_is_a_table_with_the_way_back() {
     for (id, days) in [(first, 1), (second, 400)] {
         store
             .index
-            .execute(
-                "UPDATE loops SET ts=ts-?2*86400000 WHERE id=?1",
-                [id, days],
-            )
+            .execute("UPDATE loops SET ts=ts-?2*86400000 WHERE id=?1", [id, days])
             .unwrap();
     }
     drop(store);
     let list = success(path, &["loops", "a.ts"]);
     let lines: Vec<_> = list.lines().collect();
     assert_eq!(lines[0], "Saved versions of a.ts, newest first", "{list}");
-    assert_eq!(lines[1], "  No.  Saved at             Ago       What", "{list}");
+    assert_eq!(
+        lines[1], "  No.  Saved at             Ago       What",
+        "{list}"
+    );
     let what = lines[1].find("What").unwrap();
     // Every row stands below its heading, whatever the numbers are.
     for line in &lines[2..lines.len() - 1] {
-        assert!(!line.contains("head=") && !line.contains("safety"), "{list}");
+        assert!(
+            !line.contains("head=") && !line.contains("safety"),
+            "{list}"
+        );
         assert_eq!(line.as_bytes()[what - 1], b' ', "{list}");
         assert_ne!(line.as_bytes()[what], b' ', "{list}");
     }
