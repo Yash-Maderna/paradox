@@ -1,19 +1,18 @@
-name: Old watcher
+name: Watcher times
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   trial:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    timeout-minutes: 30
+    runs-on: windows-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/frontend
       - uses: dtolnay/rust-toolchain@stable
       - shell: bash
-        run: cargo test -p paradox-cli --test watch held_back
+        run: |
+          cargo test -p paradox-cli --test watch --no-run
+          for n in $(seq 6); do echo "ALONE $n"; cargo test -q -p paradox-cli --test watch held_back -- --nocapture 2>&1 | grep -aE "WROTE|KEPT|ALL|LOG|^test result" || true; done
+          for n in $(seq 8); do echo "TOGETHER $n"; cargo test -q -p paradox-cli --test watch -- --nocapture 2>&1 | grep -aE "WROTE|KEPT|ALL|LOG|^test result" || true; done

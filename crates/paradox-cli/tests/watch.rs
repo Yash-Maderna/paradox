@@ -522,14 +522,28 @@ fn a_save_right_after_a_bulk_change_is_not_held_back() {
         )
         .unwrap();
     }
+    let ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let zero = ms();
     std::thread::sleep(Duration::from_millis(700));
     // Each stands for less time than a burst used to be waited for.
     for text in ["one\n", "two\n", "three\n"] {
         fs::write(root.join("src/0.ts"), text).unwrap();
+        println!("WROTE {text:?} at {}", ms() - zero);
         std::thread::sleep(Duration::from_millis(1500));
     }
     wait_for(|| has_copy(root, "src/0.ts", b"three\n"));
     wait_for(|| has_copy(root, "src/59.ts", b"switched 59\n"));
+    let s = store(root);
+    for row in s.loops("src/0.ts").unwrap() {
+        println!("KEPT {:?} at {} {}", String::from_utf8_lossy(&s.blobs.get(&row.blob_hash).unwrap()), row.ts - zero, row.kind);
+    }
+    let mut times: Vec<i64> = (0..60).flat_map(|n| s.loops(&format!("src/{n}.ts")).unwrap()).map(|row| row.ts - zero).collect();
+    times.sort();
+    println!("ALL {times:?}");
+    for line in fs::read_to_string(root.join(".git/paradox/log")).unwrap_or_default().lines() {
+        let (at, rest) = line.split_once(' ').unwrap();
+        println!("LOG {} {rest}", at.parse::<i64>().unwrap_or(0) - zero);
+    }
     for text in ["one\n", "two\n"] {
         assert!(has_copy(root, "src/0.ts", text.as_bytes()), "{text}");
     }
