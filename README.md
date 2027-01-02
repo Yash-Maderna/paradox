@@ -4,7 +4,15 @@
 
 It works next to Git, not instead of it. Git stays the source of truth, and every Git operation runs your installed Git.
 
-> **In development.** The command line and the browser UI work and are tested on Windows, macOS and Linux. There is no release yet, so please don't use it as your only safety net.
+> **In development.** The command line and the browser UI work and are tested on Windows, macOS and Linux. There is a first [test version](https://github.com/Yash-Maderna/paradox/releases/tag/v0.1.0-test.1) to download, so please don't use it as your only safety net.
+
+## Tell your agent this
+
+```text
+Read https://raw.githubusercontent.com/Yash-Maderna/paradox/v0.1.0-test.1/skills/paradox/SKILL.md and set up Paradox in this project.
+```
+
+It asks before it installs anything. To install it yourself, follow the [test version's page](https://github.com/Yash-Maderna/paradox/releases/tag/v0.1.0-test.1).
 
 ## What it does
 
@@ -57,7 +65,7 @@ Medians from the [last speed test](docs/milestones/M7.md), on GitHub's machines.
 
 ## Build it
 
-There is no ready-made download yet, so for now you build it yourself. You need Git 2.31 or newer, Rust (stable) and Node.js. Windows also needs the Visual Studio C++ Build Tools.
+To build it yourself you need Git 2.31 or newer, Rust (stable) and Node.js. Windows also needs the Visual Studio C++ Build Tools.
 
 ```text
 cd frontend
@@ -74,7 +82,7 @@ Put it on your PATH before you run `paradox init`: the editor and Claude Code ca
 ## What's next
 
 - One timeline for all files in the browser
-- Final hardening and a first release
+- Final hardening and a first full release
 
 ## Read more
 

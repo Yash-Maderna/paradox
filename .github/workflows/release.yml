@@ -60,7 +60,7 @@ jobs:
         with: { pattern: download-*, path: files, merge-multiple: true }
       - run: |
           cp scripts/install.sh scripts/install.ps1 files/
-          cd files && sha256sum paradox-* > SHA256SUMS && cat SHA256SUMS && ls -l
+          cd files && sha256sum paradox-* install.* > SHA256SUMS && cat SHA256SUMS && ls -l
       - uses: actions/upload-artifact@v4
         with: { name: all-downloads, path: files/, if-no-files-found: error, retention-days: 14 }
   install:
@@ -108,12 +108,19 @@ jobs:
           Stop-Process $server
           exit 0
   draft:
-    needs: install
-    if: github.ref_type == 'tag'
+    needs: [collect, install]
+    # GitHub often has no newer Mac free; only that one may be missing.
+    if: always() && needs.collect.result == 'success' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    permissions: { contents: write }
+    permissions: { contents: write, actions: read }
+    env: { GH_TOKEN: '${{ github.token }}' }
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: all-downloads, path: files }
-      - run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --draft --title "Paradox $GITHUB_REF_NAME" --generate-notes
-        env: { GH_TOKEN: '${{ github.token }}' }
+      - name: Every download was tried, and the scripts fetch this version
+        run: |
+          bad=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '.jobs[] | select(.name | startswith("install")) | select(.conclusion != "success" and (.name == "install (macos-15)" and .conclusion == "cancelled" | not)) | .name')
+          if [ -n "$bad" ]; then echo "not clean: $bad"; exit 1; fi
+          for file in files/install.sh files/install.ps1 skills/paradox/SKILL.md; do grep -q "releases/download/$GITHUB_REF_NAME" "$file"; done
+      - run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease --title "Paradox $GITHUB_REF_NAME" --notes-file "docs/releases/$GITHUB_REF_NAME.md"

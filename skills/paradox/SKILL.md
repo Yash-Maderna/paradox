@@ -26,12 +26,12 @@ git rev-parse --git-common-dir
 ## 2. Install
 
 Ask the user first: "May I install Paradox? It downloads one program from its
-GitHub releases, for your user only." Continue only after a yes.
+GitHub releases, for your user only. It is a test version and not signed." Continue only after a yes.
 
 macOS and Linux:
 
 ```sh
-curl -fsSL https://github.com/Yash-Maderna/paradox/releases/latest/download/install.sh -o paradox-install.sh
+curl -fsSL https://github.com/Yash-Maderna/paradox/releases/download/v0.1.0-test.1/install.sh -o paradox-install.sh
 sh paradox-install.sh
 rm paradox-install.sh
 ```
@@ -39,7 +39,7 @@ rm paradox-install.sh
 Windows PowerShell:
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing https://github.com/Yash-Maderna/paradox/releases/latest/download/install.ps1 -OutFile paradox-install.ps1
+Invoke-WebRequest -UseBasicParsing https://github.com/Yash-Maderna/paradox/releases/download/v0.1.0-test.1/install.ps1 -OutFile paradox-install.ps1
 powershell -ExecutionPolicy Bypass -File paradox-install.ps1
 Remove-Item paradox-install.ps1
 ```

@@ -1,10 +1,10 @@
 # Install Paradox for this user on Windows. No administrator rights needed.
 #   PARADOX_INSTALL_DIR  where to put it (default: %LOCALAPPDATA%\Programs\Paradox)
-#   PARADOX_DOWNLOAD     where to get it (default: the latest release)
+#   PARADOX_DOWNLOAD     where to get it (default: this exact version)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 try {
-$from = if ($env:PARADOX_DOWNLOAD) { $env:PARADOX_DOWNLOAD } else { 'https://github.com/Yash-Maderna/paradox/releases/latest/download' }
+$from = if ($env:PARADOX_DOWNLOAD) { $env:PARADOX_DOWNLOAD } else { 'https://github.com/Yash-Maderna/paradox/releases/download/v0.1.0-test.1' }
 $into = if ($env:PARADOX_INSTALL_DIR) { $env:PARADOX_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\Paradox' }
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'Git is needed first: https://git-scm.com/downloads' }
 

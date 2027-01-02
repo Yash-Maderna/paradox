@@ -1,9 +1,9 @@
 #!/bin/sh
 # Install Paradox for this user on macOS or Linux. No administrator rights needed.
 #   PARADOX_INSTALL_DIR  where to put it (default: ~/.local/bin)
-#   PARADOX_DOWNLOAD     where to get it (default: the latest release)
+#   PARADOX_DOWNLOAD     where to get it (default: this exact version)
 set -eu
-from=${PARADOX_DOWNLOAD:-https://github.com/Yash-Maderna/paradox/releases/latest/download}
+from=${PARADOX_DOWNLOAD:-https://github.com/Yash-Maderna/paradox/releases/download/v0.1.0-test.1}
 into=${PARADOX_INSTALL_DIR:-$HOME/.local/bin}
 stop() { echo "paradox install: $1" >&2; exit 1; }
 

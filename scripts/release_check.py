@@ -39,10 +39,14 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
     time.sleep(1.1)
     run(program, 'commit', '-m', 'only the cart', '--', 'cart.ts')
     time.sleep(1.1)
-    assert 'save' in run(program, 'loops', 'new.ts') or 'scan' in run(program, 'loops', 'new.ts')
+    assert any(line.split()[:1] == ['1'] for line in run(program, 'loops', 'new.ts').splitlines())
     (root / 'new.ts').write_bytes(b'mistake\n')
     run(program, 'rewind', 'new.ts', '1s')
     assert (root / 'new.ts').read_bytes() == b'draft\n'
     assert run(program, 'status', '--short') == run('git', 'status', '--short')
     assert 'version' in run(program, '--help')
+    # Taken out again: no hook of Paradox is left, the saved versions are.
+    run(program, 'init', '--uninstall')
+    assert not [hook for hook in (root / '.git/hooks').glob('*') if 'paradox' in hook.read_text(encoding='utf-8', errors='replace').lower()]
+    assert (root / '.git/paradox').is_dir()
 print('installed program works')
