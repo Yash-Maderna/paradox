@@ -377,6 +377,11 @@ for (const saving of [false, true]) test(`files and the Commit button are in vie
           await page.keyboard.press('Enter')
           await expect(page.locator('#commit-note')).toBeVisible()
           expect(await inView(), `${where}, long message and note`).toBe(true)
+          // Nothing lies over anything else, and the two at the bottom share a row.
+          const [label, field, note, amend, commit] = await page.evaluate(() => ['.commit-label', '#commit-message', '#commit-note', '.commit-form .checkbox', '.commit-form > button'].map(name => { const box = document.querySelector(name)!.getBoundingClientRect(); return { top: box.top, bottom: box.bottom } }))
+          expect(field.top, `${where}, field below its label`).toBeGreaterThanOrEqual(label.bottom)
+          expect(note.top, `${where}, note below the field`).toBeGreaterThanOrEqual(field.bottom)
+          expect(Math.abs(amend.bottom - commit.bottom), `${where}, one row`).toBeLessThanOrEqual(1)
           await info.click()
           await expect(page.locator('#commit-note')).toBeHidden()
         } else await expect(page.locator('#commit-note')).toBeVisible()

@@ -227,14 +227,14 @@ dialog .toolbar { justify-content: flex-end; }
   .changes-files .file-list { padding: 7px 9px 4px; }
   .changes-files .file-list > header { margin-bottom: 3px; }
   .changes-files .file-name { min-height: 29px; padding-block: 4px; }
-  .commit-form { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 7px 12px; padding: 8px 18px 0; overflow: auto; }
+  .commit-form { display: grid; grid-auto-rows: max-content; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 7px 12px; padding: 8px 18px 0; overflow: auto; }
   .commit-fields { display: contents; }
   .commit-label, .commit-form textarea, .commit-fields > p { grid-column: 1 / -1; }
   .commit-label { display: flex; align-items: center; justify-content: space-between; }
   .commit-label > .icon-button { display: inline-flex; width: 22px; min-width: 22px; min-height: 22px; padding: 3px; color: var(--muted); }
   .commit-fields > p:not(.open) { display: none; }
   .commit-form textarea { min-height: 34px; height: 52px; max-height: min(96px,18dvh); padding: 7px 10px; line-height: 1.5; resize: none; }
-  .commit-form .checkbox, .commit-form > button { position: sticky; bottom: 0; margin-bottom: 10px; }
+  .commit-form .checkbox, .commit-form > button { order: 1; position: sticky; bottom: 0; margin-bottom: 10px; }
   .commit-form .checkbox { align-self: stretch; background: var(--bg); }
 }
 @media(max-height: 780px) { @supports(field-sizing: content) { .commit-form textarea { field-sizing: content; height: auto; } } }
@@ -252,5 +252,6 @@ dialog .toolbar { justify-content: flex-end; }
   .changes-files .file-list > header { margin-bottom: 0; }
   .changes-files .file-name { min-height: 26px; padding-block: 3px; }
   .commit-form { row-gap: 4px; padding-top: 4px; }
+  .commit-form:has(#commit-note.open) textarea { max-height: 52px; }
   .commit-form .checkbox, .commit-form > button { margin-bottom: 6px; }
 }
