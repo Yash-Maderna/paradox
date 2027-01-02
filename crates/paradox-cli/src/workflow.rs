@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use paradox_core::{repo::Repo, store::LoopStore};
 use std::ffi::OsString;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// A busy store must not keep somebody's commit waiting for long.
 fn open_soon(repo: Repo) -> Result<LoopStore> {

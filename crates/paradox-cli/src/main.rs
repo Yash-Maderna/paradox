@@ -174,7 +174,8 @@ fn capture(args: &[OsString], index: usize) {
   commit [file...]            Commit all changes, new files too, without private notes\n  \
   ui [--no-open]              Open the page in your browser\n\n\
 A version is a number from `loops`, a time ago (10m, 2h), a message, HEAD or working.\n\
-A private note is a first line such as `//> fix login`. It names the version, and `paradox commit` leaves it out.\n\n\
+A private note is a first line such as `//> fix login`. It names the version, and `paradox commit` leaves it out.\n\
+A note anywhere else in the file is committed.\n\n\
 For other editors and AI tools:\n  \
   init --print-editor-config neovim|jetbrains|sublime\n  \
   init --print-agent-rule [--guide-path path]\n\n\
