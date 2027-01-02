@@ -1,31 +1,26 @@
-name: A long working day
+name: Power cuts, a true picture of the disk
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  day:
+  cuts:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15-intel]
-        seed: [x, y]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
-    defaults: { run: { shell: bash } }
-    env: { PYTHONUTF8: '1', SEED: '${{ matrix.seed }}' }
+        program: [second-night, version-1]
+        fs: [ext4wb, ext4]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-        with: { ref: second-night }
+        with: { ref: "${{ matrix.program }}" }
       - uses: ./.github/actions/frontend
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/checkout@v4
         with: { path: scripts-of-trial, sparse-checkout: .github/power }
-      - name: Play
-        run: |
-          x=; [ "$RUNNER_OS" = Windows ] && x=.exe
-          git log -1 --oneline; cargo build -q --release -p paradox-cli
-          python3 -m venv "$RUNNER_TEMP/v" 2>/dev/null || python -m venv "$RUNNER_TEMP/v"; py="$RUNNER_TEMP/v/bin/python"; [ "$RUNNER_OS" = Windows ] && py="$RUNNER_TEMP/v/Scripts/python"
-          "$py" -m pip -q install zstandard blake3
-          export DAY=$("$py" -c "import os,pathlib;p=pathlib.Path(os.environ['RUNNER_TEMP'])/'day';p.mkdir();print(p.resolve().as_posix())") PROGRAM=$("$py" -c "import pathlib,sys;print(pathlib.Path(sys.argv[1]).resolve().as_posix())" target/release/paradox$x)
-          for n in 1 2; do for p in editors branches paradox; do echo "PIECE $p"; SEED=$SEED$n "$py" scripts-of-trial/.github/power/day.py $p 600 2>&1 || true; done; done
+      - run: |
+          git log -1 --oneline; cargo build -q --release -p paradox-cli; export GIT_CONFIG_NOSYSTEM=1
+          git config --global user.name Tester; git config --global user.email tester@example.invalid
+          python3 -m venv v; v/bin/pip -q install zstandard blake3; df -h / | tail -1
+          for s in 1 2 3; do mkdir -p "$RUNNER_TEMP/r$s"; SEED=$s RUNNER_TEMP="$RUNNER_TEMP/r$s" PARADOX="$PWD/target/release/paradox" v/bin/python scripts-of-trial/.github/power/cutproof.py ${{ matrix.fs }} 2400 > o$s.txt 2>&1 & done; wait; cat o*.txt
