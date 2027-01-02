@@ -411,3 +411,21 @@ fn an_empty_list_says_why_and_a_deletion_is_called_so() {
     assert!(errors(&px(root, &["rewind", "b.ts", "1"])).contains("there is no file"));
     assert!(errors(&px(root, &["watch", "--status"])).contains("watch --background"));
 }
+
+#[test]
+fn all_notes_at_the_top_stay_private() {
+    let root = started(&[("a.ts", "base\n"), ("b.py", "#!/bin/python\nbase\n"), ("c.ts", "base\n")]);
+    let root = root.path();
+    fs::write(root.join("a.ts"), "//> new\n//> older\r\n//> oldest\nnext\n//> text\n").unwrap();
+    fs::write(root.join("b.py"), "#!/bin/python\n#> new\n#> older\nnext\n").unwrap();
+    fs::write(root.join("c.ts"), "//> new\n//> older").unwrap();
+    ok(px(root, &["commit", "-m", "next"]));
+    assert_eq!(git(root, &["show", "HEAD:a.ts"]), "next\n//> text\n");
+    assert_eq!(git(root, &["show", "HEAD:b.py"]), "#!/bin/python\nnext\n");
+    assert_eq!(git(root, &["show", "HEAD:c.ts"]), "");
+    assert!(
+        fs::read_to_string(root.join("a.ts"))
+            .unwrap()
+            .starts_with("//> new\n//> older")
+    );
+}

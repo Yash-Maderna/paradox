@@ -856,6 +856,23 @@ fn stripped_blob(repo: &Repo, path: &Path, oid: &str) -> Result<Option<String>> 
         let Some(range) = crate::message::marker_range(path, &prefix) else {
             return Ok(None);
         };
+        // A new note often stands above an older one. Both are private.
+        let mut rest = prefix[range.end..].to_vec();
+        loop {
+            while let Some(next) = crate::message::marker_range(path, &rest)
+                && next.start == 0
+            {
+                rest.drain(next);
+            }
+            if !rest.is_empty()
+                || Read::by_ref(&mut reader)
+                    .take(65_537)
+                    .read_until(b'\n', &mut rest)?
+                    == 0
+            {
+                break;
+            }
+        }
         let mut hash = repo
             .command(&["hash-object", "-w", "--stdin"])
             .stdin(Stdio::piped())
@@ -864,7 +881,7 @@ fn stripped_blob(repo: &Repo, path: &Path, oid: &str) -> Result<Option<String>> 
         let write = (|| -> Result<()> {
             let mut input = hash.stdin.take().context("missing hash input")?;
             input.write_all(&prefix[..range.start])?;
-            input.write_all(&prefix[range.end..])?;
+            input.write_all(&rest)?;
             std::io::copy(&mut reader, &mut input)?;
             Ok(())
         })();
