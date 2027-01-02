@@ -535,12 +535,33 @@ impl LoopStore {
         if crate::message::label(name, &bytes, b"") != (record.message.clone(), true) {
             return Ok(None);
         }
-        let commit = self.git_version(path, &record.head_sha, record.ts, "")?;
-        if commit.deleted {
+        // Renamed since: that commit may hold another file under this name. And
+        // with a filter Git holds something else than the file, as for Git LFS.
+        let renamed: bool = self.index.query_row(
+            "SELECT EXISTS(SELECT 1 FROM loop_names WHERE id=?1 AND path<>?2)",
+            params![record.id, path],
+            |row| row.get(0),
+        )?;
+        let filter = self
+            .repo
+            .git(&["check-attr", "-z", "filter", "--", path])?
+            .stdout;
+        if renamed || !filter.ends_with(b"\0unspecified\0") && !filter.ends_with(b"\0unset\0") {
             return Ok(None);
         }
+        let commit = self.git_version(path, &record.head_sha, record.ts, "")?;
+        let Source::Git(oid) = &commit.source else {
+            return Ok(None);
+        };
+        let size = self.repo.git_offline(&["cat-file", "-s", oid])?.stdout;
+        if std::str::from_utf8(&size)?.trim().parse::<u64>()? > self.config.size_limit_bytes {
+            return Ok(None);
+        }
+        let committed = self.repo.git_offline(&["cat-file", "blob", oid])?.stdout;
+        // Git may keep other line endings than the file has.
+        let plain = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace("\r\n", "\n");
         let (label, automatic) =
-            crate::message::label(name, &bytes, &self.version_bytes(path, &commit)?);
+            crate::message::label(name, plain(&bytes).as_bytes(), plain(&committed).as_bytes());
         Ok(automatic.then_some(label))
     }
 
@@ -663,7 +684,9 @@ impl LoopStore {
                 .context("nothing to undo: this file has not been rewound");
         }
         if !selector.is_empty() && selector.bytes().all(|byte| byte.is_ascii_digit()) {
-            let id = selector.parse::<i64>().context("the version number is out of range")?;
+            let id = selector
+                .parse::<i64>()
+                .context("the version number is out of range")?;
             return loops
                 .into_iter()
                 .find(|record| record.id == id)
@@ -672,7 +695,9 @@ impl LoopStore {
                     format!("{path:?} has no version {id}; `paradox loops` shows its versions")
                 });
         }
-        let mut matches = loops
+        // By the names that the list shows.
+        let mut matches = self
+            .listed(path)?
             .into_iter()
             .filter(|record| record.message.contains(selector));
         let record = matches.next().with_context(|| {

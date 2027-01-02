@@ -11,7 +11,10 @@ mod watch;
 mod workflow;
 
 #[derive(Parser)]
-#[command(name = "paradox loop", about = "Save the tracked files that changed, and exit")]
+#[command(
+    name = "paradox loop",
+    about = "Save the tracked files that changed, and exit"
+)]
 struct LoopArgs {
     /// Files or folders; the whole project when left out
     files: Vec<std::path::PathBuf>,
