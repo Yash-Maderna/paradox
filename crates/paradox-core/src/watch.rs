@@ -897,7 +897,13 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 let burst = || pending.iter().filter(|(name, _)| in_burst(name));
                 let first = burst().map(|(_, times)| times.0).min().unwrap_or(clock);
                 let last = burst().map(|(_, times)| times.1).max().unwrap_or(clock);
-                (last + Duration::from_secs(1)).min(first + Duration::from_secs(8))
+                // A group takes a moment, so a file about to be saved goes before it.
+                let own = late.iter().filter(|name| !attempts.contains_key(*name));
+                let own = own.filter_map(|name| pending.get(name)).map(file_due);
+                own.chain([last + Duration::from_secs(1)])
+                    .max()
+                    .unwrap_or(clock)
+                    .min(first + Duration::from_secs(8))
             });
             let batch_due = if pending.is_empty() {
                 None
