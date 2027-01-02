@@ -928,11 +928,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 pending.values().map(file_due).min()
             }
             .map(|due| retry_at.filter(|_| !stopping).map_or(due, |at| due.max(at)));
-            if stopping
-                && pending.is_empty()
-                && touched_at.is_none()
-                && refresh_wanted.is_none()
-            {
+            if stopping && pending.is_empty() && touched_at.is_none() && refresh_wanted.is_none() {
                 break;
             }
             // First take in what has already arrived, or a burst would be handled
