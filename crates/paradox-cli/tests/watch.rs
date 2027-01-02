@@ -537,6 +537,30 @@ fn a_save_right_after_a_bulk_change_is_not_held_back() {
 }
 
 #[test]
+fn a_save_while_git_keeps_writing_its_index_is_not_held_back() {
+    let temp = fixture(60);
+    let root = temp.path();
+    let mut watch = Session::start(root);
+    std::thread::sleep(Duration::from_secs(2));
+    // As in a rebase, where every step writes the index.
+    let index = root.join(".git/index");
+    let list = fs::read(&index).unwrap();
+    for _ in 0..400 {
+        fs::write(root.join(".git/index.next"), &list).unwrap();
+        let _ = fs::rename(root.join(".git/index.next"), &index);
+    }
+    for text in ["one\n", "two\n", "three\n"] {
+        fs::write(root.join("src/0.ts"), text).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    wait_for(|| has_copy(root, "src/0.ts", b"three\n"));
+    for text in ["one\n", "two\n"] {
+        assert!(has_copy(root, "src/0.ts", text.as_bytes()), "{text}");
+    }
+    watch.stop();
+}
+
+#[test]
 fn a_file_that_never_rests_does_not_stop_other_saves_after_a_bulk_change() {
     let temp = fixture(60);
     let root = temp.path();

@@ -865,6 +865,8 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
     let mut look_at_all = true;
     let mut failed_looks = 0_u32;
     let mut gather_until: Option<Instant> = None;
+    // When the list of tracked files changed first and last since it was read.
+    let mut refresh_wanted: Option<(Instant, Instant)> = None;
     coverage.interrupted = false;
     let result = (|| -> Result<()> {
         loop {
@@ -885,6 +887,14 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     log_at(&repo.store, &format!("watch bulk promotion: {error:#}"));
                 }
             }
+            if std::mem::take(&mut coverage.interrupted) && cfg!(target_os = "macos") {
+                look_at_all = true;
+                let clock = Instant::now();
+                touched_at = Some((touched_at.map_or(clock, |(first, _)| first), clock));
+            }
+            let refresh_due = refresh_wanted.map(|(first, last): (Instant, Instant)| {
+                (last + Duration::from_millis(300)).min(first + Duration::from_secs(1))
+            });
             let look_due = touched_at.map(|(first, last)| {
                 (last + Duration::from_secs(1)).min(first + Duration::from_secs(8))
             });
@@ -918,14 +928,19 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 pending.values().map(file_due).min()
             }
             .map(|due| retry_at.filter(|_| !stopping).map_or(due, |at| due.max(at)));
-            if stopping && pending.is_empty() && touched_at.is_none() {
+            if stopping
+                && pending.is_empty()
+                && touched_at.is_none()
+                && refresh_wanted.is_none()
+            {
                 break;
             }
             // First take in what has already arrived, or a burst would be handled
             // piece by piece, with a full round of work for each.
             let look_now = look_due.is_some_and(|due| stopping || clock >= due);
             let save_now = batch_due.is_some_and(|due| clock >= due);
-            let waiting = if look_now || save_now {
+            let refresh_now = refresh_due.is_some_and(|due| stopping || clock >= due);
+            let waiting = if look_now || save_now || refresh_now {
                 let limit = *gather_until.get_or_insert(clock + Duration::from_secs(1));
                 (clock < limit).then(|| receiver.try_recv().ok()).flatten()
             } else {
@@ -1138,11 +1153,77 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 }
                 continue;
             }
+            // Git writes its list of files again and again during a rebase. Reading it
+            // each time would keep saves waiting, so they go first and it is read once.
+            if waiting.is_none()
+                && let Some((_, event_time)) = refresh_wanted
+                && refresh_now
+            {
+                refresh_wanted = None;
+                let previous = std::mem::take(&mut coverage.files);
+                match coverage.refresh(&repo, &mut watcher) {
+                    Ok(()) => {
+                        // An edit can happen after git add/track but
+                        // before this control event is delivered and
+                        // its new directory watch is registered. Queue
+                        // only newly eligible paths after registration;
+                        // the ordinary settled capture reads their
+                        // latest state and shares the usual dedup.
+                        let clock = event_time;
+                        processed_time = processed_time.max(clock);
+                        recent.retain(|_, when| {
+                            processed_time.saturating_duration_since(*when)
+                                <= Duration::from_secs(2)
+                        });
+                        for name in coverage.files.difference(&previous) {
+                            pending
+                                .entry(name.to_owned())
+                                .and_modify(|times| {
+                                    times.0 = times.0.min(clock);
+                                    times.1 = times.1.max(clock);
+                                })
+                                .or_insert((clock, clock));
+                            recent
+                                .entry(name.to_owned())
+                                .and_modify(|when| *when = (*when).max(clock))
+                                .or_insert(clock);
+                            last_change = last_change.max(clock);
+                        }
+                        if !bulk {
+                            owned_recent.retain(|(_, _, when)| {
+                                processed_time.saturating_duration_since(*when)
+                                    <= Duration::from_secs(2)
+                            });
+                        }
+                        if recent.len() > 50 && !bulk {
+                            bulk = true;
+                            bulk_started = Some(processed_time);
+                        }
+                        drop(previous);
+                    }
+                    Err(error) => {
+                        coverage.files = previous;
+                        log_at(&repo.store, &format!("watch tracked refresh: {error:#}"));
+                    }
+                }
+                state.tracked_files = coverage.files.len();
+                state.uncovered = coverage.uncovered;
+                state.skipped = coverage.files.skipped;
+                if let Err(error) = persist_status(&repo, &state) {
+                    log_at(&repo.store, &format!("watch status: {error:#}"));
+                }
+                continue;
+            }
             let idle_due = pending
                 .is_empty()
                 .then(|| idle.map(|period| last_change + period))
                 .flatten();
-            let deadline = batch_due.into_iter().chain(idle_due).chain(look_due).min();
+            let deadline = batch_due
+                .into_iter()
+                .chain(idle_due)
+                .chain(look_due)
+                .chain(refresh_due)
+                .min();
             let timeout = deadline.map(|time| time.saturating_duration_since(clock));
             let message = match waiting {
                 Some(message) => Some(message),
@@ -1292,63 +1373,8 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         }
                     }
                     if refresh {
-                        let previous = std::mem::take(&mut coverage.files);
-                        match coverage.refresh(&repo, &mut watcher) {
-                            Ok(()) => {
-                                // An edit can happen after git add/track but
-                                // before this control event is delivered and
-                                // its new directory watch is registered. Queue
-                                // only newly eligible paths after registration;
-                                // the ordinary settled capture reads their
-                                // latest state and shares the usual dedup.
-                                let clock = event_time;
-                                processed_time = processed_time.max(clock);
-                                recent.retain(|_, when| {
-                                    processed_time.saturating_duration_since(*when)
-                                        <= Duration::from_secs(2)
-                                });
-                                for name in coverage.files.difference(&previous) {
-                                    pending
-                                        .entry(name.to_owned())
-                                        .and_modify(|times| {
-                                            times.0 = times.0.min(clock);
-                                            times.1 = times.1.max(clock);
-                                        })
-                                        .or_insert((clock, clock));
-                                    recent
-                                        .entry(name.to_owned())
-                                        .and_modify(|when| *when = (*when).max(clock))
-                                        .or_insert(clock);
-                                    last_change = last_change.max(clock);
-                                }
-                                if !bulk {
-                                    owned_recent.retain(|(_, _, when)| {
-                                        processed_time.saturating_duration_since(*when)
-                                            <= Duration::from_secs(2)
-                                    });
-                                }
-                                if recent.len() > 50 && !bulk {
-                                    bulk = true;
-                                    bulk_started = Some(processed_time);
-                                }
-                                drop(previous);
-                            }
-                            Err(error) => {
-                                coverage.files = previous;
-                                log_at(&repo.store, &format!("watch tracked refresh: {error:#}"));
-                            }
-                        }
-                        state.tracked_files = coverage.files.len();
-                        state.uncovered = coverage.uncovered;
-                        state.skipped = coverage.files.skipped;
-                        if let Err(error) = persist_status(&repo, &state) {
-                            log_at(&repo.store, &format!("watch status: {error:#}"));
-                        }
-                    }
-                    if std::mem::take(&mut coverage.interrupted) && cfg!(target_os = "macos") {
-                        look_at_all = true;
-                        let clock = Instant::now();
-                        touched_at = Some((touched_at.map_or(clock, |(first, _)| first), clock));
+                        let first = refresh_wanted.map_or(event_time, |(first, _)| first);
+                        refresh_wanted = Some((first, event_time));
                     }
                 }
                 None => {
