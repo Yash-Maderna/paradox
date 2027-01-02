@@ -107,7 +107,9 @@ jobs:
             gh release download -R VSCodium/vscodium -p 'VSCodium-linux-x64-*.tar.gz'; tar xzf VSCodium-linux-x64-[0-9]*.tar.gz; code=$PWD/codium; cli=$PWD/bin/codium; run='xvfb-run -a'
           fi
           ls; "$cli" --version
-          "$cli" --user-data-dir "$PWD/data" --extensions-dir "$PWD/ext" --install-extension emeraldwalk.runonsave
+          "$cli" --user-data-dir "$PWD/data" --extensions-dir "$PWD/ext" --list-extensions
+          git clone -q --depth 1 https://github.com/emeraldwalk/vscode-runonsave src; (cd src; npm ci --ignore-scripts >/dev/null 2>&1; cat package.json | head -60; npx -y @vscode/vsce package --no-dependencies -o "$(cd ..; pwd)/ros.vsix" --allow-missing-repository </dev/null || (npm run build; npx -y @vscode/vsce package -o ../ros.vsix </dev/null))
+          "$cli" --user-data-dir "$PWD/data" --extensions-dir "$PWD/ext" --install-extension ros.vsix
           w() { cygpath -w "$1" 2>/dev/null || echo "$1"; }
           timeout 240 $run "$code" --no-sandbox --disable-gpu --disable-workspace-trust --skip-welcome --skip-release-notes --user-data-dir "$(w "$PWD/data")" --extensions-dir "$(w "$PWD/ext")" --extensionDevelopmentPath="$(w "$GITHUB_WORKSPACE/.github/editors/driver")" --extensionTestsPath="$(w "$GITHUB_WORKSPACE/.github/editors/driver/test.js")" "$(w "$(cd ../../two && pwd)")" || echo "ended with $?"
           python "$GITHUB_WORKSPACE/.github/editors/check.py" code ../../two
