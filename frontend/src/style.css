@@ -17,19 +17,19 @@ h2 { font-size: 14px; line-height: 1.5; font-weight: 550; }
 h3 { font-size: 12px; font-weight: 550; }
 code, pre, .mono { font-family: 'Geist Mono Variable', monospace; }
 .muted { color: var(--muted); }
-.eyebrow { display: block; font: 10px/1.8 'Geist Mono Variable', monospace; letter-spacing: .08em; color: var(--muted); }
+.eyebrow { display: block; font: 11px/1.8 'Geist Mono Variable', monospace; letter-spacing: .08em; color: var(--muted); }
 .workspace { display: grid; grid-template-columns: 196px minmax(0,1fr); min-height: 100dvh; height: 100dvh; overflow: hidden; }
 .sidebar { display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); padding: 24px 14px 18px; }
 .brand { display: flex; align-items: center; gap: 7px; padding: 0 7px; font-size: 21px; font-weight: 600; letter-spacing: -.05em; }
-.version { margin-left: auto; border: 1px solid var(--line); padding: 2px 5px; border-radius: 4px; font: 10px 'Geist Mono Variable',monospace; color: var(--muted); letter-spacing: 0; }
+.version { margin-left: auto; border: 1px solid var(--line); padding: 2px 5px; border-radius: 4px; font: 11px 'Geist Mono Variable',monospace; color: var(--muted); letter-spacing: 0; }
 .repo-label { display: grid; gap: 7px; margin: 36px 8px 28px; overflow: hidden; }
 .repo-label strong { font-weight: 550; overflow: hidden; text-overflow: ellipsis; }
 nav { display: grid; gap: 5px; }
 nav button { background: transparent; border-color: transparent; justify-content: flex-start; gap: 10px; padding: 9px 10px; }
 nav button[aria-current=page] { color: var(--accent); background: var(--selected); }
-.count { font: 10px 'Geist Mono Variable',monospace; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 2px 5px; }
+.count { font: 11px 'Geist Mono Variable',monospace; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 2px 5px; }
 nav .count { margin-left: auto; }
-.sidebar-note { margin-top: auto; font-size: 11px; color: var(--muted); padding: 24px 8px 0; }
+.sidebar-note { margin-top: auto; font-size: 12px; color: var(--muted); padding: 24px 8px 0; }
 .sidebar-note p { margin-top: 12px; line-height: 1.8; }
 .status-dot { display: inline-block; width: 6px; height: 6px; background: var(--muted); border-radius: 50%; margin-right: 7px; }
 .status-dot.online { background: var(--accent); }
@@ -44,12 +44,12 @@ nav .count { margin-left: auto; }
 .file-list { padding: 12px 9px 6px; border-bottom: 1px solid var(--line); }
 .file-list > header { display: flex; align-items: center; justify-content: space-between; margin: 0 9px 9px; }
 .file-list h3 { display: flex; align-items: center; gap: 8px; }
-.text-button { padding: 2px 3px; font-size: 11px; border: none; background: transparent; color: var(--muted); }
+.text-button { padding: 2px 3px; font-size: 12px; border: none; background: transparent; color: var(--muted); }
 .file-row { display: flex; align-items: center; border-radius: 4px; }
 .file-row:hover { background: var(--raised); }
 .selected { background: var(--selected) !important; }
-.file-name { flex: 1; min-width: 0; justify-content: flex-start; background: transparent; border: none; padding: 8px 9px; font-size: 11px; }
-.file-status { color: var(--accent); font: 10px 'Geist Mono Variable',monospace; min-width: 13px; }
+.file-name { flex: 1; min-width: 0; justify-content: flex-start; background: transparent; border: none; padding: 8px 9px; font-size: 12px; }
+.file-status { color: var(--accent); font: 11px 'Geist Mono Variable',monospace; min-width: 13px; }
 /* The files scroll, the Commit button stays. */
 .changes-pane { display: flex; flex-direction: column; overflow: hidden; }
 .changes-pane > .pane-heading { flex-shrink: 0; }
@@ -62,16 +62,16 @@ nav .count { margin-left: auto; }
 .commit-fields > label:first-child { font-size: 12px; font-weight: 550; }
 textarea { width: 100%; resize: vertical; min-height: 85px; max-height: 250px; padding: 11px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--text); font-size: 12px; }
 textarea::placeholder { color: var(--muted); }
-.checkbox { display: flex; gap: 8px; align-items: center; font-size: 11px; }
+.checkbox { display: flex; gap: 8px; align-items: center; font-size: 12px; }
 input[type=checkbox] { accent-color: var(--accent); }
-.commit-form p { font-size: 11px; line-height: 1.6; }
+.commit-form p { font-size: 12px; line-height: 1.6; }
 .primary { color: var(--bg); background: var(--accent); border-color: var(--accent); font-weight: 550; }
 .viewer { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .empty { margin: auto; padding: 44px 24px; text-align: center; color: var(--muted); }
 .empty > svg { margin: 0 auto 17px; color: var(--accent); }
 .empty h2,.empty h3 { color: var(--text); margin-bottom: 9px; }
 .empty p { line-height: 1.8; font-size: 12px; max-width: 370px; margin: 0 auto 17px; }
-.shortcut-hint { display: block; padding-top: 16px; font: 10px 'Geist Mono Variable',monospace; }
+.shortcut-hint { display: block; padding-top: 16px; font: 11px 'Geist Mono Variable',monospace; }
 .loading { padding: 40px; color: var(--muted); }
 .banner { padding: 11px 22px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 12px; font-size: 12px; }
 .banner button { margin-left: auto; }
@@ -80,10 +80,10 @@ input[type=checkbox] { accent-color: var(--accent); }
 .diff-panel { min-height: 0; min-width: 0; display: flex; flex-direction: column; flex: 1; }
 .code-diff { min-height: 220px; flex: 1; padding-top: 12px; }
 .selection-panel { border-top: 1px solid var(--line); max-height: 45%; overflow: auto; }
-summary { cursor: pointer; padding: 12px 18px; font-size: 11px; }
+summary { cursor: pointer; padding: 12px 18px; font-size: 12px; }
 summary > .muted { margin-left: 12px; }
-.selection-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 16px; font-size: 11px; }
-.hunk > header { display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; background: var(--raised); font-size: 11px; }
+.selection-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 16px; font-size: 12px; }
+.hunk > header { display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; background: var(--raised); font-size: 12px; }
 .patch-line { display: flex; align-items: start; gap: 6px; font-size: 11px; line-height: 21px; padding: 0 12px; }
 .patch-line code { white-space: pre; }
 .patch-line input { margin-top: 4px; }
@@ -94,7 +94,7 @@ summary > .muted { margin-left: 12px; }
 .deletions { color: var(--red); }
 .command-log { flex-shrink: 0; border-top: 1px solid var(--line); background: var(--panel); max-height: 220px; overflow: auto; }
 .command-log > div { padding: 0 20px 14px; }
-.command-log section { padding: 9px 0; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 12px; font-size: 10px; }
+.command-log section { padding: 9px 0; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 12px; font-size: 11px; }
 .command-log code { overflow-wrap: anywhere; }
 .command-log pre { width: 100%; white-space: pre-wrap; margin: 0; }
 .history-pane { display: flex; flex-direction: column; }
@@ -104,17 +104,17 @@ summary > .muted { margin-left: 12px; }
 .graph-row:hover { background: var(--raised); }
 .graph-lines { flex-shrink: 0; }
 .graph-description { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 7px; font-size: 12px; }
-.graph-subtitle { display: flex; align-items: center; gap: 9px; font-size: 10px; }
+.graph-subtitle { display: flex; align-items: center; gap: 9px; font-size: 11px; }
 .graph-subtitle time { margin-left: auto; flex-shrink: 0; }
-.ref-badge { color: var(--accent); border: 1px solid var(--line); padding: 3px 5px; border-radius: 4px; font: 10px 'Geist Mono Variable',monospace; max-width: 120px; overflow: hidden; text-overflow: ellipsis; margin-left: 12px; }
-.head-badge { flex-shrink: 0; color: var(--accent); font: 9px 'Geist Mono Variable',monospace; border: 1px solid var(--accent); border-radius: 3px; padding: 2px 4px; margin-left: 10px; }
-.pagination { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--line); font-size: 11px; }
+.ref-badge { color: var(--accent); border: 1px solid var(--line); padding: 3px 5px; border-radius: 4px; font: 11px 'Geist Mono Variable',monospace; max-width: 120px; overflow: hidden; text-overflow: ellipsis; margin-left: 12px; }
+.head-badge { flex-shrink: 0; color: var(--accent); font: 11px 'Geist Mono Variable',monospace; border: 1px solid var(--accent); border-radius: 3px; padding: 2px 4px; margin-left: 10px; }
+.pagination { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--line); font-size: 12px; }
 .commit-detail { overflow: auto; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.commit-meta { display: flex; flex-wrap: wrap; gap: 8px 12px; padding: 16px 20px; font-size: 11px; border-bottom: 1px solid var(--line); }
+.commit-meta { display: flex; flex-wrap: wrap; gap: 8px 12px; padding: 16px 20px; font-size: 12px; border-bottom: 1px solid var(--line); }
 .commit-meta time { color: var(--muted); }
 .commit-meta pre { width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.7 'Geist Variable',sans-serif; margin: 6px 0 0; }
 .commit-files { padding: 9px 12px; max-height: 200px; overflow: auto; flex-shrink: 0; }
-.commit-files button { display: flex; width: 100%; background: transparent; border: none; font-size: 11px; }
+.commit-files button { display: flex; width: 100%; background: transparent; border: none; font-size: 12px; }
 .commit-files .mono { margin-right: auto; }
 .commit-detail .diff-panel { flex: 1 0 350px; }
 dialog { margin: auto; max-width: 440px; border: 1px solid var(--line); border-radius: 8px; padding: 25px; background: var(--panel); color: var(--text); }
@@ -132,14 +132,14 @@ dialog .toolbar { justify-content: flex-end; }
 .workflow-list { margin-bottom: 20px; }
 .workflow-list > div { display: flex; align-items: center; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .workflow-list > div > div { flex: 1; min-width: 0; }
-.workflow-list p { font-size: 11px; margin-top: 5px; overflow-wrap: anywhere; }
+.workflow-list p { font-size: 12px; margin-top: 5px; overflow-wrap: anywhere; }
 .workflow-list strong { font-size: 12px; }
 .workflow-form { display: grid; gap: 12px; max-width: 640px; margin-bottom: 22px; }
-.workflow-form label { display: grid; gap: 6px; font-size: 11px; color: var(--muted); }
+.workflow-form label { display: grid; gap: 6px; font-size: 12px; color: var(--muted); }
 .workflow-form .checkbox { display: flex; }
 .workflow-form input:not([type=checkbox]), .workflow-form select { color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 8px; min-width: 0; width: 100%; }
 .workflow-form > button { justify-self: start; }
-.workflow-form p { font-size: 11px; line-height: 1.7; }
+.workflow-form p { font-size: 12px; line-height: 1.7; }
 .advanced-actions { padding-top: 22px; border-top: 1px solid var(--line); }
 .action-confirmation { max-width: 650px; max-height: 85dvh; overflow: auto; }
 .action-confirmation li { padding: 5px 0; overflow-wrap: anywhere; font-size: 12px; line-height: 1.6; }
@@ -148,9 +148,9 @@ dialog .toolbar { justify-content: flex-end; }
 .operation-progress { border-top: 1px solid var(--line); padding: 14px 20px; }
 .operation-progress header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .operation-progress [role=log] { background: var(--bg); max-height: 220px; overflow: auto; padding: 12px; }
-.operation-progress pre { font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 4px; }
+.operation-progress pre { font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 4px; }
 .blame-lines { overflow: auto; border: 1px solid var(--line); }
-.blame-lines > div { display: grid; grid-template-columns: 170px 50px minmax(400px,1fr); gap: 10px; padding: 3px 10px; min-width: 700px; font-size: 10px; }
+.blame-lines > div { display: grid; grid-template-columns: 170px 50px minmax(400px,1fr); gap: 10px; padding: 3px 10px; min-width: 700px; font-size: 11px; }
 .blame-lines > div:nth-child(even) { background: var(--panel); }
 .blame-lines > div > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .blame-lines pre { margin: 0; white-space: pre; font-size: 11px; }
@@ -158,15 +158,15 @@ dialog .toolbar { justify-content: flex-end; }
 .conflict-columns section { border: 1px solid var(--line); min-width: 0; }
 .conflict-columns header { display: flex; gap: 10px; justify-content: space-between; align-items: start; padding: 10px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
 .conflict-columns header h3 { margin: 0; }
-.conflict-columns button { font-size: 10px; }
+.conflict-columns button { font-size: 11px; }
 .conflict-version { padding: 12px; height: 340px; margin: 0; overflow: auto; font-size: 11px; }
-.result-editor { display: block; color: var(--muted); font-size: 10px; padding: 10px; }
+.result-editor { display: block; color: var(--muted); font-size: 11px; padding: 10px; }
 .result-editor textarea { display: block; width: 100%; height: 310px; font: 11px/1.6 'Geist Mono Variable',monospace; color: var(--text); background: var(--bg); padding: 8px; border: 1px solid var(--line); resize: vertical; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .guard { margin-top: auto; border: 1px solid var(--line); border-radius: 6px; padding: 12px; display: grid; gap: 6px; font-size: 12px; line-height: 1.5; }
 .guard strong { display: flex; align-items: center; font-weight: 600; }
 .guard .status-dot { background: currentColor; }
-.guard p { color: var(--muted); font-size: 11px; }
+.guard p { color: var(--muted); font-size: 12px; }
 .guard.good strong { color: var(--accent); }
 .guard.bad { border-color: var(--red); }
 .guard.bad strong, .unsafe strong { color: var(--red); }
@@ -179,7 +179,7 @@ dialog .toolbar { justify-content: flex-end; }
 .go-back-files input { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--text); font-size: 12px; }
 .version-file { display: grid; width: 100%; justify-content: stretch; gap: 3px; padding: 9px 10px; border-color: transparent; background: transparent; text-align: left; font-size: 12px; }
 .version-file:hover { background: var(--raised); }
-.version-file small { color: var(--muted); font-size: 11px; }
+.version-file small { color: var(--muted); font-size: 12px; }
 .no-match { padding: 8px 10px; font-size: 12px; overflow-wrap: anywhere; }
 .versions { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .versions-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 24px 0; }
@@ -199,12 +199,12 @@ dialog .toolbar { justify-content: flex-end; }
 .timeline-point button[aria-pressed=true] { color: var(--accent); font-weight: 600; }
 .timeline-point.now .dot { border-color: var(--text); background: var(--text); }
 .timeline-point .when { display: flex; align-items: center; gap: 4px; }
-.timeline-point .what { max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11px; font-weight: 400; }
+.timeline-point .what { max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; font-weight: 400; }
 .timeline-commit { position: relative; flex: 0 0 24px; }
 .timeline-commit::before { content: ''; position: absolute; top: 19px; left: 0; right: 0; height: 2px; background: var(--line); }
 .timeline-commit::after, .timeline-point.committed::after { content: ''; position: absolute; top: -12px; height: 76px; left: 50%; border-left: 1px dashed var(--muted); }
 .timeline-point.committed::after { height: 16px; }
-.commit-name { position: absolute; top: -26px; left: 50%; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; }
+.commit-name { position: absolute; top: -26px; left: 50%; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
 .timeline-point.committed .commit-name { transform: translateX(-50%); }
 .version-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; padding: 14px 24px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--panel); }
 .version-actions p { display: grid; gap: 3px; margin-right: auto; min-width: 0; font-size: 12px; line-height: 1.5; }
