@@ -528,9 +528,6 @@ fn a_save_right_after_a_bulk_change_is_not_held_back() {
     let root = temp.path();
     let mut watch = Session::start(root);
     let stands = standing_time(root);
-    let ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
-    let zero = ms();
-    let mut told = format!("STANDS {stands:?}\n");
     for number in 0..60 {
         fs::write(
             root.join(format!("src/{number}.ts")),
@@ -541,26 +538,11 @@ fn a_save_right_after_a_bulk_change_is_not_held_back() {
     std::thread::sleep(Duration::from_millis(700));
     // Each stands for less time than a burst used to be waited for.
     for text in ["one\n", "two\n", "three\n"] {
-        told += &format!("WROTE {text:?} {}\n", ms() - zero);
         fs::write(root.join("src/0.ts"), text).unwrap();
         std::thread::sleep(stands);
     }
     wait_for(|| has_copy(root, "src/0.ts", b"three\n"));
     wait_for(|| has_copy(root, "src/59.ts", b"switched 59\n"));
-    {
-        let s = store(root);
-        for row in s.loops("src/0.ts").unwrap() {
-            told += &format!("KEPT {:?} {}\n", String::from_utf8_lossy(&s.blobs.get(&row.blob_hash).unwrap()), row.ts - zero);
-        }
-        for line in fs::read_to_string(root.join(".watch-stderr")).unwrap_or_default().lines() {
-            let mut parts = line.splitn(3, ' ');
-            if parts.next() == Some("T") {
-                let at: i64 = parts.next().unwrap().parse().unwrap();
-                told += &format!("T {} {}\n", at - zero, parts.next().unwrap_or_default());
-            }
-        }
-        println!("BEGIN\n{told}END");
-    }
     for text in ["one\n", "two\n"] {
         assert!(has_copy(root, "src/0.ts", text.as_bytes()), "{text}");
     }
@@ -573,9 +555,6 @@ fn a_save_while_git_keeps_writing_its_index_is_not_held_back() {
     let root = temp.path();
     let mut watch = Session::start(root);
     let stands = standing_time(root);
-    let ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
-    let zero = ms();
-    let mut told = format!("STANDS {stands:?}\n");
     // As in a rebase, where every step writes the index.
     let index = root.join(".git/index");
     let list = fs::read(&index).unwrap();
@@ -584,25 +563,10 @@ fn a_save_while_git_keeps_writing_its_index_is_not_held_back() {
         let _ = fs::rename(root.join(".git/index.next"), &index);
     }
     for text in ["one\n", "two\n", "three\n"] {
-        told += &format!("WROTE {text:?} {}\n", ms() - zero);
         fs::write(root.join("src/0.ts"), text).unwrap();
         std::thread::sleep(stands);
     }
     wait_for(|| has_copy(root, "src/0.ts", b"three\n"));
-    {
-        let s = store(root);
-        for row in s.loops("src/0.ts").unwrap() {
-            told += &format!("KEPT {:?} {}\n", String::from_utf8_lossy(&s.blobs.get(&row.blob_hash).unwrap()), row.ts - zero);
-        }
-        for line in fs::read_to_string(root.join(".watch-stderr")).unwrap_or_default().lines() {
-            let mut parts = line.splitn(3, ' ');
-            if parts.next() == Some("T") {
-                let at: i64 = parts.next().unwrap().parse().unwrap();
-                told += &format!("T {} {}\n", at - zero, parts.next().unwrap_or_default());
-            }
-        }
-        println!("BEGIN\n{told}END");
-    }
     for text in ["one\n", "two\n"] {
         assert!(has_copy(root, "src/0.ts", text.as_bytes()), "{text}");
     }
@@ -1317,4 +1281,25 @@ fn status_names_changed_files_that_are_never_saved() {
     let said = px(root, &["watch", "--status"]);
     assert!(said.contains("larger than 2048 KB: big.sql"), "{said}");
     watch.stop();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_background_session_has_a_console_for_the_git_calls() {
+    let temp = fixture(1);
+    let root = temp.path();
+    px(root, &["watch", "--background"]);
+    let state: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(".git/paradox/watch.json")).unwrap()).unwrap();
+    // Another program can only join the console of one that has it.
+    let script = format!(
+        "$k = Add-Type -PassThru -Name K -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern bool FreeConsole(); [DllImport(\"kernel32.dll\")] public static extern bool AttachConsole(uint id);'; [void]$k::FreeConsole(); if ($k::AttachConsole({})) {{ exit 7 }} else {{ exit 8 }}",
+        state["pid"]
+    );
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .output()
+        .unwrap();
+    px(root, &["watch", "--stop"]);
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
 }

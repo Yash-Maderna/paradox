@@ -1,5 +1,4 @@
 //! Explicit, session-only native filesystem watching. No polling or service setup.
-macro_rules! tell { ($($x:tt)*) => { let line = format!("T {} {}", now().unwrap_or(0), format!($($x)*)); eprintln!("{line}"); if let Some(name) = std::env::var_os("PARADOX_TRACE") && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(name) { let _ = writeln!(file, "{line}"); } } }
 use crate::blob::{atomic_write, reject_link};
 use crate::repo::{Loose, Repo, same_place};
 use crate::store::{LoopStore, log_at, now};
@@ -119,7 +118,17 @@ pub fn status(repo: &Repo) -> Result<Option<Status>> {
             Ok(None)
         }
         Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
-            match read_status(repo) {
+            // The file is replaced now and then, and on Windows it cannot be read
+            // at that moment. Look again before saying that nothing runs.
+            let mut state = read_status(repo);
+            for _ in 0..20 {
+                if state.is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+                state = read_status(repo);
+            }
+            match state {
                 Ok(state) => Ok(Some(state)),
                 // A session has no status file for a moment while it starts
                 // or stops, although it already or still holds the lock.
@@ -847,8 +856,10 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
     let mut late: HashSet<String> = HashSet::new();
     let mut burst_over = false;
     let mut burst_told = false;
-    // Smaller where saving is slow, so that nobody's own save waits long.
+    // Smaller where saving is slow, so that nobody's own save waits long. But
+    // every group costs extra time, so a very big change gets bigger ones.
     let mut group_size = 25;
+    let mut burst_size = 0;
     let mut stopping = false;
     // After an error the files stay pending and are tried again, more slowly.
     let mut failures = 0_u32;
@@ -874,7 +885,6 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
     let mut places: HashMap<PathBuf, PathBuf> = HashMap::new();
     let mut seen_project: Option<Instant> = None;
     let mut reckoned = Instant::now();
-    let mut events = 0_u64;
     let result = (|| -> Result<()> {
         loop {
             let clock = Instant::now();
@@ -967,8 +977,6 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 gather_until = None;
             }
             if waiting.is_none() && look_now {
-                let t0 = Instant::now();
-                tell!("look starts pending={} events={events}", pending.len());
                 touched_at = None;
                 let everything = std::mem::take(&mut look_at_all);
                 let names: Vec<&str> = if everything {
@@ -1017,7 +1025,6 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         }
                     }
                 }
-                tell!("look took {:?}", t0.elapsed());
                 continue;
             }
             // Ordinary saves capture immediately after their own 300 ms
@@ -1035,13 +1042,13 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     .collect();
                 let together = bulk && (stopping || own.is_empty());
                 let eligible: HashSet<_> = if together && !stopping {
+                    burst_size = burst_size.max(pending.len());
+                    group_size = group_size.clamp((burst_size / 40).clamp(12, 50), 50);
                     let burst = pending.keys().filter(|name| in_burst(name));
                     burst.take(group_size).cloned().collect()
                 } else {
                     own
                 };
-                let t0 = Instant::now();
-                tell!("save starts n={} bulk={bulk} together={together} late={late:?} pending={} events={events}", eligible.len(), pending.len());
                 let mut selected = eligible.clone();
                 // Ignore rules may change without an index update.
                 let mut failed = false;
@@ -1063,7 +1070,6 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 }
                 // In groups, so a commit or an editor is not kept waiting until
                 // thousands of files are done.
-                tell!("ignore check took {:?}", t0.elapsed());
                 let begun = Instant::now();
                 let mut missed: Vec<String> = Vec::new();
                 for (number, group) in paths.chunks(50).enumerate() {
@@ -1118,9 +1124,9 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 if together && !stopping {
                     let took = begun.elapsed();
                     if took > Duration::from_millis(300) {
-                        group_size = (group_size / 2).max(6);
+                        group_size /= 2;
                     } else if took < Duration::from_millis(120) {
-                        group_size = (group_size * 2).min(50);
+                        group_size *= 2;
                     }
                 }
                 if failed && !stopping && failures < 12 {
@@ -1155,7 +1161,6 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         pending.insert(name, (at, at));
                     }
                 }
-                tell!("save took {:?}", t0.elapsed());
                 let more = pending
                     .keys()
                     .any(|name| !late.contains(name) && !attempts.contains_key(name));
@@ -1170,6 +1175,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     late.clear();
                     burst_over = false;
                     burst_told = false;
+                    burst_size = 0;
                     bulk = false;
                 }
                 if !bulk && let Err(error) = persist_status(&repo, &state) {
@@ -1184,7 +1190,6 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 && refresh_now
             {
                 refresh_wanted = None;
-                let t0 = Instant::now();
                 let previous = std::mem::take(&mut coverage.files);
                 match coverage.refresh(&repo, &mut watcher) {
                     Ok(()) => {
@@ -1231,7 +1236,6 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                         log_at(&repo.store, &format!("watch tracked refresh: {error:#}"));
                     }
                 }
-                tell!("refresh took {:?} events={events}", t0.elapsed());
                 state.tracked_files = coverage.files.len();
                 state.uncovered = coverage.uncovered;
                 state.skipped = coverage.files.skipped;
@@ -1268,9 +1272,6 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     log_at(&repo.store, &format!("watch native event: {error}"));
                 }
                 Some(Message::Event(Ok(event), event_time)) => {
-                    events += 1;
-                    if events % 200 == 0 { tell!("events={events} behind={:?}", event_time.elapsed()); }
-                    if event.paths.iter().any(|p| p.file_name().is_some_and(|n| n == "0.ts" || n == "own0.ts")) { tell!("own {:?} behind={:?}", event.kind, event_time.elapsed()); }
                     if matches!(event.kind, EventKind::Access(_)) {
                         continue;
                     }

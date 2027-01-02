@@ -1,21 +1,57 @@
-name: Second big change on Windows
+name: Last trial
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  again:
-    runs-on: windows-latest
-    timeout-minutes: 60
+  waiting:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     defaults: { run: { shell: bash } }
     env: { PYTHONUTF8: '1' }
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - uses: ./.github/actions/frontend
       - uses: dtolnay/rust-toolchain@stable
-      - run: |
-          cargo build -q --release -p paradox-cli
-          python -m venv "$RUNNER_TEMP/v"; py="$RUNNER_TEMP/v/Scripts/python"; "$py" -m pip -q install zstandard blake3
-          p="$PWD/target/release/paradox.exe"; cp "$p" "$RUNNER_TEMP/a.exe"; cp "$p" "$RUNNER_TEMP/b.exe"; w="$PWD/.github/power/wait.py"; cd "$RUNNER_TEMP"
-          echo ONE AT A TIME; CASES=again TRACE=1 "$py" "$w" "$RUNNER_TEMP/a.exe" "$RUNNER_TEMP/b.exe" 6 1
-          echo STATUS; CASES=kill "$py" "$w" "$RUNNER_TEMP/a.exe" "$RUNNER_TEMP/b.exe" 15 2
+      - name: Build both
+        run: |
+          x=; [ "$RUNNER_OS" = Windows ] && x=.exe
+          mkdir -p "$RUNNER_TEMP/p"
+          for w in new old; do
+            c=origin/second-night; [ $w = old ] && c=0d4f692
+            git checkout -q $c -- crates; git log -1 --oneline $c
+            cargo build -q --release -p paradox-cli; cp target/release/paradox$x "$RUNNER_TEMP/p/$w$x"
+          done
+      - name: Try
+        run: |
+          x=; [ "$RUNNER_OS" = Windows ] && x=.exe
+          python3 -m venv "$RUNNER_TEMP/v" 2>/dev/null || python -m venv "$RUNNER_TEMP/v"; py="$RUNNER_TEMP/v/bin/python"; [ "$RUNNER_OS" = Windows ] && py="$RUNNER_TEMP/v/Scripts/python"
+          "$py" -m pip -q install zstandard blake3
+          cd "$RUNNER_TEMP"; for s in 1 2 3; do "$py" "$GITHUB_WORKSPACE/.github/power/wait.py" "$RUNNER_TEMP/p/old$x" "$RUNNER_TEMP/p/new$x" 6 $s > out$s.txt 2>&1 & done; wait; cat out*.txt
+  often:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: second-night }
+      - uses: ./.github/actions/frontend
+      - uses: dtolnay/rust-toolchain@stable
+      - shell: bash
+        run: |
+          git log -1 --oneline
+          cargo test -p paradox-cli --test watch --no-run
+          for n in $(seq 35); do echo "ROUND $n"; timeout 300 cargo test -q -p paradox-cli --test watch 2>&1 | grep -aE "FAILED|^test result|panicked" || true; done
+  console:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/frontend
+      - uses: dtolnay/rust-toolchain@stable
+      - shell: bash
+        run: cargo test -p paradox-cli --test watch has_a_console
