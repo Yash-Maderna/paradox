@@ -127,7 +127,7 @@ pub fn marker<'a>(path: &Path, bytes: &'a [u8]) -> Option<&'a str> {
     };
     let value = value.trim_start();
     let directive = opening == "//>" && scala(path) && value.starts_with("using ");
-    (comment_style(path, opening) && !directive && !content(opening, value)).then_some(value)
+    (comment_style(path, opening) && !directive && !content(path, opening, value)).then_some(value)
 }
 
 pub fn label(path: &Path, current: &[u8], previous: &[u8]) -> (String, bool) {
@@ -170,9 +170,17 @@ fn is_note(path: &Path, line: &[u8]) -> bool {
 
 /// Lines of other programs that only look like notes: output in R, the
 /// separator of Drizzle's migrations, documentation in MATLAB.
-fn content(opening: &str, text: &str) -> bool {
+fn content(path: &Path, opening: &str, text: &str) -> bool {
+    let r = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| {
+            ["r", "rmd", "qmd"]
+                .iter()
+                .any(|kind| value.eq_ignore_ascii_case(kind))
+        });
     match opening {
-        "#>" => text.strip_prefix('[').is_some_and(|rest| {
+        "#>" if r => text.strip_prefix('[').is_some_and(|rest| {
             rest.split_once(']')
                 .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
         }),
@@ -214,7 +222,7 @@ fn suspicious(path: &Path, line: &[u8]) -> bool {
             let rest = &line[form.len()..];
             rest.starts_with(char::is_whitespace)
                 && rest.trim_start().starts_with(char::is_alphabetic)
-                && !content(if form == "-->" { "--" } else { form }, rest.trim_start())
+                && !content(path, if form == "-->" { "--" } else { form }, rest.trim_start())
         })
 }
 
@@ -291,7 +299,7 @@ pub fn first_lines(bytes: &[u8]) -> HashSet<Vec<u8>> {
 }
 
 /// Lines near the start that look like notes and were not taken out, with
-/// their numbers. The first is the message line itself when it is a note.
+/// their numbers. At the top every note counts, below it only the usual forms.
 pub fn leftovers(path: &Path, bytes: &[u8]) -> Vec<(usize, String)> {
     const LOOKED_AT: usize = 20;
     // Windows editors can write two bytes for each character.
@@ -314,13 +322,21 @@ pub fn leftovers(path: &Path, bytes: &[u8]) -> Vec<(usize, String)> {
     let message = message_range(bytes).start;
     let mut at = if bytes.starts_with(BOM) { BOM.len() } else { 0 };
     let mut found = Vec::new();
+    let mut top = true;
     for number in 1..=LOOKED_AT {
         if at >= bytes.len() {
             break;
         }
         let end = line_end(&bytes[at..]).map_or(bytes.len(), |i| at + i + 1);
         let line = without_ending(&bytes[at..end]);
+        let text = line.trim_ascii();
+        top &= text.is_empty()
+            || script_start(line)
+            || ["//>", "#>", "--", ";>", "%>", "/*>", "<!-->"]
+                .iter()
+                .any(|form| text.starts_with(form.as_bytes()));
         if suspicious(path, line)
+            || top && is_note(path, text)
             || at == message
                 && (is_note(path, line)
                     || misplaced(path, line).is_some()

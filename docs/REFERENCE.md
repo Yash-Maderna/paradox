@@ -164,17 +164,21 @@ In kinds that Paradox does not know, and in C-like languages, `//>`, `#>`, `/*>`
 and `<!-->` all count, and that line is left out of commits.
 Notes that stand together at the top are all left out of a commit, also indented and with
 empty lines, `#!` or `<?php` between them; only the first names the version. Only whole,
-correctly written note lines go. A line that the version in Git already has stays: it is
-not private any more. When more than one line of a file is left out, the message says how
-many. Nothing in your own file changes. Output in R (`#> [1] 3`), `--> statement-breakpoint`
-in SQL and `%> @file` in MATLAB are no notes.
+correctly written note lines go. A line stays when the last commit already has it in that
+file, in a file that is removed or renamed in the same commit, or in the commit that is
+being merged, picked, rebased or reverted: it is not private any more. A note below a line
+that stays is committed and named. After `merge --squash`, `reset --soft`, or when a file
+is copied or taken from another branch, Paradox cannot know that, and a real first line
+that looks like a note is left out. When more than one line of a file is left out, the
+message says how many. Nothing in your own file changes. Output in R files (`#> [1] 3`),
+`--> statement-breakpoint` in SQL and `%> @file` in MATLAB are no notes.
 
 After a commit Paradox looks at the first 20 lines of the changed files. If a new line
 looks like a note, it names the first one in each file, for up to five files, with the
-command that takes it back before a push. It looks for `//>` everywhere, and for the other
-forms where they are usual. It cannot look where no hook runs: after `git am`,
+command that takes it back before a push. It looks for every form at the top, below that
+for `//>` everywhere and for the other forms where they are rarely anything else. It cannot look where no hook runs: after `git am`,
 `git rebase --apply`, or in a clone without `paradox init`; and not into files that a Git
-filter packs.
+filter packs or whose names are not UTF-8 or contain line breaks.
 In Scala and Java `//> using` is real content and is committed; so are markers
 without text. An unchanged message line gets an automatic diff label instead.
 JSON always gets an automatic label. No working file is edited by capture.
