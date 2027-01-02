@@ -423,7 +423,10 @@ fn a_note_written_the_wrong_way_is_named_once_and_can_be_taken_back() {
     let output = px(root, &["commit", "-qm", "one"]);
     let said = errors(&output);
     assert!(output.status.success());
-    assert_eq!(said.matches("was committed too").count(), 1, "{said}");
+    // Wrong for this kind of file, not at the top, and a kind without notes.
+    assert_eq!(said.matches("was committed too").count(), 3, "{said}");
+    assert!(!said.contains("old.py"), "{said}");
+    assert!(!said.contains("of right.py"), "{said}");
     assert!(
         said.contains("page.md") && said.contains("<!--> ... -->"),
         "{said}"

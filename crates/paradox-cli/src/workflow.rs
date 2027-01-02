@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use paradox_core::{repo::Repo, store::LoopStore};
 use std::ffi::OsString;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// A busy store must not keep somebody's commit waiting for long.
 fn open_soon(repo: Repo) -> Result<LoopStore> {
@@ -52,7 +52,15 @@ pub fn hook(event: &str, globals: &[OsString]) -> Result<()> {
                 );
             }
         }
-        "post-commit" => purge(globals),
+        "post-commit" => {
+            purge(globals);
+            if std::env::var_os(paradox_core::commit::TELLS).is_none()
+                && let Some(warning) =
+                    paradox_core::commit::note_warning(&Repo::discover(globals)?, true)?
+            {
+                eprintln!("{warning}");
+            }
+        }
         "claude" => {
             let mut bytes = Vec::new();
             std::io::stdin().take(8_388_609).read_to_end(&mut bytes)?;
@@ -219,6 +227,7 @@ pub fn init(args: &[OsString], index: usize) -> Result<i32> {
         if watched {
             println!("The watcher still runs. To stop it: paradox watch --stop");
         }
+        println!("Plain `git commit` no longer leaves private notes out.");
     } else {
         let files = [
             ".vscode/settings.json",
@@ -418,7 +427,7 @@ pub fn commit(args: &[OsString], index: usize, file: Option<usize>) -> Result<i3
     )?;
     drop(pathspec_input);
     if outcome.code == 0
-        && let Err(error) = warn_about_misplaced_notes(&before)
+        && let Err(error) = warn_about_notes(&before)
     {
         paradox_core::store::log_at(&before.store, &format!("note check: {error:#}"));
     }
@@ -426,45 +435,14 @@ pub fn commit(args: &[OsString], index: usize, file: Option<usize>) -> Result<i3
 }
 
 /// Only says what happened and how to take it back; nothing is changed.
-fn warn_about_misplaced_notes(before: &Repo) -> Result<()> {
+fn warn_about_notes(before: &Repo) -> Result<()> {
     let repo = before.clone().refreshed_head()?;
     if repo.head.is_empty() || repo.head == before.head {
         return Ok(());
     }
-    let notes: Vec<_> = paradox_core::commit::misplaced_notes(&repo)?
-        .into_iter()
-        .filter(|note| !note.path.contains(char::is_control))
-        .collect();
-    if notes.is_empty() {
-        return Ok(());
+    if let Some(warning) = paradox_core::commit::note_warning(&repo, false)? {
+        eprintln!("{warning}");
     }
-    let mut again = String::new();
-    for note in &notes {
-        eprintln!(
-            "paradox: the first line of {} was committed too: \"{}\" is not a note in this kind of file. Use \"{}\" there.",
-            note.path, note.used, note.right
-        );
-        // The command has to work from the folder the person is in.
-        let path = match Path::new(&note.path).strip_prefix(&repo.prefix) {
-            Ok(path) => path.to_string_lossy().replace('\\', "/"),
-            Err(_) => format!(":/{}", note.path),
-        };
-        let plain = |c: char| c.is_alphanumeric() || "/._-:".contains(c);
-        again.push(' ');
-        if path.chars().all(plain) && !path.starts_with('-') {
-            again.push_str(&path);
-        } else {
-            again.push_str(&paradox_core::setup::shell_quote(&path));
-        }
-    }
-    let line = if notes.len() == 1 {
-        "that line"
-    } else {
-        "those lines"
-    };
-    eprintln!(
-        "To take it back before you push, delete {line} and run:\n  paradox commit --amend --no-edit{again}"
-    );
     Ok(())
 }
 
@@ -477,11 +455,22 @@ fn pathspec_stdin() -> Result<tempfile::NamedTempFile> {
     Ok(file)
 }
 
-/// Git can pick what a continued rebase commits before any hook runs, so a
-/// private note has to be found here. The browser page makes the same check.
+/// Git can pick what a continued rebase commits before any hook runs, and `am`
+/// runs none, so a private note has to be found here. The browser page makes
+/// the same check for a rebase.
 pub fn note_in_rebase(args: &[OsString]) -> Option<String> {
     let index = paradox_cli::dispatch::git_subcommand_index(args)?;
-    if args[index] != "rebase" || !args[index + 1..].iter().any(|arg| arg == "--continue") {
+    let what = args[index]
+        .to_str()
+        .filter(|name| matches!(*name, "rebase" | "am"))?;
+    // Git takes shortened options too.
+    let goes_on = args[index + 1..].iter().any(|arg| {
+        let arg = arg.to_string_lossy();
+        arg.starts_with("--con") && "--continue".starts_with(&*arg)
+            || what == "am"
+                && (arg == "-r" || arg.starts_with("--res") && "--resolved".starts_with(&*arg))
+    });
+    if !goes_on {
         return None;
     }
     // Whatever is wrong with the project, Git itself says it better.
@@ -489,7 +478,7 @@ pub fn note_in_rebase(args: &[OsString]) -> Option<String> {
     let notes = paradox_core::commit::staged_marker_paths(&repo).ok()?;
     (!notes.is_empty()).then(|| {
         format!(
-            "the rebase was not continued: a private note is staged in {}. Remove that line, stage the file again and continue.",
+            "the {what} was not continued: a private note is staged in {}. Remove that line, stage the file again and continue.",
             notes.join(", ")
         )
     })
