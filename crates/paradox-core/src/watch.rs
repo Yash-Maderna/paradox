@@ -849,6 +849,8 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
     let mut late: HashSet<String> = HashSet::new();
     let mut burst_over = false;
     let mut burst_told = false;
+    // Smaller where saving is slow, so that nobody's own save waits long.
+    let mut group_size = 25;
     let mut stopping = false;
     // After an error the files stay pending and are tried again, more slowly.
     let mut failures = 0_u32;
@@ -999,7 +1001,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 let together = bulk && (stopping || own.is_empty());
                 let eligible: HashSet<_> = if together && !stopping {
                     let burst = pending.keys().filter(|name| in_burst(name));
-                    burst.take(50).cloned().collect()
+                    burst.take(group_size).cloned().collect()
                 } else {
                     own
                 };
@@ -1024,6 +1026,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 }
                 // In groups, so a commit or an editor is not kept waiting until
                 // thousands of files are done.
+                let begun = Instant::now();
                 let mut missed: Vec<String> = Vec::new();
                 for (number, group) in paths.chunks(50).enumerate() {
                     if number > 0 {
@@ -1072,6 +1075,14 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                             failed = true;
                             break;
                         }
+                    }
+                }
+                if together && !stopping {
+                    let took = begun.elapsed();
+                    if took > Duration::from_millis(300) {
+                        group_size = (group_size / 2).max(6);
+                    } else if took < Duration::from_millis(120) {
+                        group_size = (group_size * 2).min(50);
                     }
                 }
                 if failed && !stopping && failures < 12 {
