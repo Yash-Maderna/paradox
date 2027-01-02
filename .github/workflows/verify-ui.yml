@@ -1,29 +1,21 @@
-name: Windows again and again
+name: Second big change on Windows
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  plain:
+  again:
     runs-on: windows-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-        with: { ref: second-night }
-      - uses: ./.github/actions/frontend
-      - uses: dtolnay/rust-toolchain@stable
-      - shell: bash
-        run: |
-          git log -1 --oneline; cargo test -p paradox-cli --test watch --no-run
-          for n in $(seq 40); do timeout 300 cargo test -q -p paradox-cli --test watch > o.txt 2>&1 && grep -a "^test result" o.txt || { echo "ROUND $n FAILED"; cat o.txt; }; done
-  steps:
-    runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    env: { PYTHONUTF8: '1' }
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/frontend
       - uses: dtolnay/rust-toolchain@stable
-      - shell: bash
-        run: |
-          git log -1 --oneline; cargo test -p paradox-cli --test watch --no-run
-          for n in $(seq 40); do timeout 300 cargo test -q -p paradox-cli --test watch > o.txt 2>&1 && grep -a "^test result" o.txt || { echo "ROUND $n FAILED"; cat o.txt; }; done
+      - run: |
+          cargo build -q --release -p paradox-cli
+          python -m venv "$RUNNER_TEMP/v"; py="$RUNNER_TEMP/v/Scripts/python"; "$py" -m pip -q install zstandard blake3
+          p="$PWD/target/release/paradox.exe"; cp "$p" "$RUNNER_TEMP/a.exe"; cp "$p" "$RUNNER_TEMP/b.exe"; w="$PWD/.github/power/wait.py"; cd "$RUNNER_TEMP"
+          echo ONE AT A TIME; CASES=again TRACE=1 "$py" "$w" "$RUNNER_TEMP/a.exe" "$RUNNER_TEMP/b.exe" 6 1
+          echo STATUS; CASES=kill "$py" "$w" "$RUNNER_TEMP/a.exe" "$RUNNER_TEMP/b.exe" 15 2

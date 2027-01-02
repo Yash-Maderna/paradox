@@ -51,6 +51,7 @@ def until(f,secs=60):
         if f(): return True
         time.sleep(.3)
     return False
+TRACE=bool(os.environ.get('TRACE'))
 def one(which,case,burst,r,rnd):
     P=PROGS[which]; root=T/f'{which}-{r}-{case}'; (root/'src').mkdir(parents=True); what=f'{which} {case} {burst} #{r}'
     w=lambda p,t:(root/p).write_bytes(t.encode())
@@ -60,18 +61,25 @@ def one(which,case,burst,r,rnd):
     for i in range(N): w(f'src/{i}.ts',f'other {i}\n'*20)
     run(root,'git','commit','-qam','other'); run(root,'git','switch','-q','main'); run(root,P,'init')
     if run(root,'git','status','--porcelain'): run(root,'git','add','-A'); run(root,'git','commit','-qm','set up')
+    tr=T/f'trace-{which}-{r}-{case}.txt'; os.environ['PARADOX_TRACE']=str(tr)
+    said=[]; note=lambda x: said.append((time.time(),x))
     run(root,P,'watch','--background'); time.sleep(2.5)
     def big(n):
+        note(f'BIG {n} starts'); big_(n); note(f'BIG {n} done')
+    def big_(n):
         if burst=='switch': run(root,'git','switch','-q','other' if n%2 else 'main')
         else:
             for i in range(N): w(f'src/{i}.ts',f'formatted {n} {i}\n'*20)
     try:
-        big(1); time.sleep(rnd.uniform(0,1.3)); w('own0.ts','mine 1\n'); t0=time.time(); w('own1.ts','//> private\nmine\n'); time.sleep(rnd.uniform(0,1.6))
+        big(1); time.sleep(rnd.uniform(0,1.3)); w('own0.ts','mine 1\n'); t0=time.time(); note('WROTE mine 1'); w('own1.ts','//> private\nmine\n'); time.sleep(rnd.uniform(0,1.6))
         if case=='stop':
             run(root,P,'watch','--stop'); facts[which,case,'ended']+=gone(root,P)
             for p in unsaved(root,what): bad.append(f'{what}: not kept after a stop: {p}')
         if case in('kill','term'):
             n=pid(root,P)
+            for k in range(20):
+                if n: break
+                facts[which,case,'status did not name the running watcher']+=1; time.sleep(.1); n=pid(root,P)
             if n:
                 if WIN: subprocess.run(['taskkill','/F','/PID',str(n)],capture_output=True)
                 else: os.kill(n,signal.SIGKILL if case=='kill' else signal.SIGTERM)
@@ -83,9 +91,12 @@ def one(which,case,burst,r,rnd):
             if not until(lambda: not unsaved(root,what)): bad.append(f'{what}: not kept after the next start: {unsaved(root,what)[:5]}')
         if case=='again':
             first={f'src/{i}.ts':(root/f'src/{i}.ts').read_bytes().decode() for i in (3,77)}
-            big(2); time.sleep(rnd.uniform(0,.8)); w('own0.ts','mine 2\n'); stood[which].append((time.time()-t0,'mine 1\n',root,what))
+            big(2); time.sleep(rnd.uniform(0,.8)); w('own0.ts','mine 2\n'); note('WROTE mine 2'); stood[which].append((time.time()-t0,'mine 1\n',root,what))
             if not until(lambda: not unsaved(root,what)): bad.append(f'{what}: not kept after a second big change: {unsaved(root,what)[:5]}')
             time.sleep(1); t,x,_,_=stood[which].pop(); stood[which].append((t,x in kept(root,what)['own0.ts']))
+            if TRACE and tr.exists():
+                print('=== TRACE',what,'kept' if stood[which][-1][1] else 'MISSED',round(t,2))
+                for a,b in sorted(said+[(int(l.split(' ')[1])/1000,l.split(' ',2)[2].strip()) for l in tr.read_text(errors='replace').splitlines() if l.startswith('T ')]): print(f'TR {a-t0:7.3f} {b}')
         if case=='back':
             for p in ['own0.ts']+(['src/5.ts'] if burst=='format' else []):
                 was=(root/p).read_bytes().decode(); run(root,P,'rewind',p,'HEAD')
@@ -108,7 +119,7 @@ def one(which,case,burst,r,rnd):
         try: run(root,P,'watch','--stop',ok=False); gone(root,P,30)
         except Exception: pass
         shutil.rmtree(root,ignore_errors=True)
-cases=['stop','kill','again','again','back','commit','pcommit']+([] if WIN else ['term'])
+cases=os.environ['CASES'].split() if os.environ.get('CASES') else ['stop','kill','again','again','back','commit','pcommit']+([] if WIN else ['term'])
 for r in range(ROUNDS):
     for case in cases:
         for which in PROGS:

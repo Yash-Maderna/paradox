@@ -1,5 +1,5 @@
 //! Explicit, session-only native filesystem watching. No polling or service setup.
-macro_rules! tell { ($($x:tt)*) => { eprintln!("T {} {}", now().unwrap_or(0), format!($($x)*)) } }
+macro_rules! tell { ($($x:tt)*) => { let line = format!("T {} {}", now().unwrap_or(0), format!($($x)*)); eprintln!("{line}"); if let Some(name) = std::env::var_os("PARADOX_TRACE") && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(name) { let _ = writeln!(file, "{line}"); } } }
 use crate::blob::{atomic_write, reject_link};
 use crate::repo::{Loose, Repo, same_place};
 use crate::store::{LoopStore, log_at, now};
@@ -1270,7 +1270,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 Some(Message::Event(Ok(event), event_time)) => {
                     events += 1;
                     if events % 200 == 0 { tell!("events={events} behind={:?}", event_time.elapsed()); }
-                    if event.paths.iter().any(|p| p.file_name().is_some_and(|n| n == "0.ts")) { tell!("0.ts {:?} behind={:?}", event.kind, event_time.elapsed()); }
+                    if event.paths.iter().any(|p| p.file_name().is_some_and(|n| n == "0.ts" || n == "own0.ts")) { tell!("own {:?} behind={:?}", event.kind, event_time.elapsed()); }
                     if matches!(event.kind, EventKind::Access(_)) {
                         continue;
                     }
