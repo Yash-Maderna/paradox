@@ -18,8 +18,9 @@ h3 { font-size: 12px; font-weight: 550; }
 code, pre, .mono { font-family: 'Geist Mono Variable', monospace; }
 .muted { color: var(--muted); }
 .eyebrow { display: block; font: 11px/1.8 'Geist Mono Variable', monospace; letter-spacing: .08em; color: var(--muted); }
-.workspace { display: grid; grid-template-columns: 196px minmax(0,1fr); min-height: 100dvh; height: 100dvh; overflow: hidden; }
-.sidebar { display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); padding: 24px 14px 18px; }
+.workspace { display: grid; grid-template: minmax(0,1fr) / 196px minmax(0,1fr); min-height: 100dvh; height: 100dvh; overflow: hidden; }
+.sidebar { display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); padding: 24px 14px 18px; overflow-y: auto; }
+.sidebar > * { flex-shrink: 0; }
 .brand { display: flex; align-items: center; gap: 7px; padding: 0 7px; font-size: 21px; font-weight: 600; letter-spacing: -.05em; }
 .version { margin-left: auto; border: 1px solid var(--line); padding: 2px 5px; border-radius: 4px; font: 11px 'Geist Mono Variable',monospace; color: var(--muted); letter-spacing: 0; }
 .repo-label { display: grid; gap: 7px; margin: 36px 8px 28px; overflow: hidden; }

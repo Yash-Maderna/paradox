@@ -344,6 +344,9 @@ test('the Commit button stays in view in small windows, and every file can be re
   }, height)
   await message.fill('A small window')
   for (const theme of ['dark', 'light']) {
+    const other = page.getByRole('button', { name: `Switch to ${theme} theme` })
+    if (await other.count()) await other.click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
     for (const [width, height] of [[1440, 900], [1280, 640], [1024, 600], [900, 420], [700, 600], [390, 700]]) {
       await page.setViewportSize({ width, height })
       await page.evaluate(() => window.scrollTo(0, 0))
@@ -358,7 +361,6 @@ test('the Commit button stays in view in small windows, and every file can be re
       expect(file.y + file.height, `${theme} ${width}x${height}, last file`).toBeLessThanOrEqual(Math.min(list.y + list.height, form.y) + 1)
       expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
     }
-    await page.getByRole('button', { name: 'Switch to light theme' }).click({ timeout: 2000 }).catch(() => undefined)
   }
   await page.setViewportSize({ width: 1024, height: 600 })
   await message.focus()
