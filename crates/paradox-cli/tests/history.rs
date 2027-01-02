@@ -99,7 +99,7 @@ fn history_compare_rewind_undo_pin_and_head_work_end_to_end() {
             .success()
     );
     success(root.path(), &["pin", &a.to_string()]);
-    assert!(success(root.path(), &["loops", "a.ts"]).contains("pinned"));
+    assert!(success(root.path(), &["loops", "a.ts"]).contains("fix first (kept)"));
     fs::write(root.path().join("b.ts"), b"other draft\n").unwrap();
     success(root.path(), &["rewind", "a.ts", &a.to_string()]);
     assert_eq!(
@@ -357,4 +357,91 @@ fn wrong_names_say_so_and_times_are_local() {
         };
         assert_ne!(list("UTC0"), list("XXX-5:30"));
     }
+}
+
+#[test]
+fn the_list_of_versions_is_a_table_with_the_way_back() {
+    let root = fixture();
+    let path = root.path();
+    let first = save(path, b"//> fix login\nfirst\n");
+    let second = save(path, b"second\n");
+    success(path, &["pin", &first.to_string()]);
+    success(path, &["rewind", "a.ts", &first.to_string()]);
+    let store = open(path);
+    for (id, days) in [(first, 1), (second, 400)] {
+        store
+            .index
+            .execute(
+                "UPDATE loops SET ts=ts-?2*86400000 WHERE id=?1",
+                [id, days],
+            )
+            .unwrap();
+    }
+    drop(store);
+    let list = success(path, &["loops", "a.ts"]);
+    let lines: Vec<_> = list.lines().collect();
+    assert_eq!(lines[0], "Saved versions of a.ts, newest first", "{list}");
+    assert_eq!(lines[1], "  No.  Saved at             Ago       What", "{list}");
+    let what = lines[1].find("What").unwrap();
+    // Every row stands below its heading, whatever the numbers are.
+    for line in &lines[2..lines.len() - 1] {
+        assert!(!line.contains("head=") && !line.contains("safety"), "{list}");
+        assert_eq!(line.as_bytes()[what - 1], b' ', "{list}");
+        assert_ne!(line.as_bytes()[what], b' ', "{list}");
+    }
+    let row = |words: &str| lines.iter().find(|line| line.contains(words)).unwrap();
+    assert!(row("fix login (kept)").contains("  1 day "), "{list}");
+    assert!(list.contains("400 days"), "{list}");
+    assert!(row("before going back").contains(" sec "), "{list}");
+    assert!(row("last commit").starts_with(" HEAD  "), "{list}");
+    assert_eq!(
+        *lines.last().unwrap(),
+        "Go back with: paradox rewind a.ts NUMBER"
+    );
+}
+
+#[test]
+fn the_way_back_in_the_list_can_be_typed_as_it_stands() {
+    let root = fixture();
+    let path = root.path();
+    let name = if cfg!(windows) {
+        "a long name.ts"
+    } else {
+        "it's a long name $x.ts"
+    };
+    let folder = path.join("some folder");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join(name), "base\n").unwrap();
+    git(path, &["add", "-A"]);
+    git(path, &["commit", "-qm", "more"]);
+    fs::write(folder.join(name), "first\n").unwrap();
+    success(&folder, &["loop", name]);
+    for (stands, args) in [
+        (folder.as_path(), vec!["loops", name]),
+        (path, vec!["-C", "some folder", "loops", name]),
+    ] {
+        let list = success(stands, &args);
+        let line = list.lines().last().unwrap();
+        let line = line.strip_prefix("Go back with: paradox ").unwrap();
+        let line = line.strip_suffix("NUMBER").unwrap();
+        fs::write(folder.join(name), "second\n").unwrap();
+        let program = env!("CARGO_BIN_EXE_paradox");
+        #[cfg(unix)]
+        let output = command("sh", stands)
+            .args(["-c", &format!("\"{program}\" {line} HEAD")])
+            .output()
+            .unwrap();
+        #[cfg(windows)]
+        let output = {
+            use std::os::windows::process::CommandExt;
+            command("cmd", stands)
+                .raw_arg(format!("/S /C \"\"{program}\" {line} HEAD\""))
+                .output()
+                .unwrap()
+        };
+        assert!(output.status.success(), "{line}: {output:?}");
+        assert_eq!(fs::read(folder.join(name)).unwrap(), b"base\n", "{line}");
+    }
+    // Nothing to go back to, nothing said about it.
+    assert!(!success(path, &["loops", "b.ts"]).contains("Go back"));
 }
