@@ -118,7 +118,17 @@ pub fn status(repo: &Repo) -> Result<Option<Status>> {
             Ok(None)
         }
         Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
-            match read_status(repo) {
+            // The file is replaced now and then, and on Windows it cannot be read
+            // at that moment. Look again before saying that nothing runs.
+            let mut state = read_status(repo);
+            for _ in 0..20 {
+                if state.is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+                state = read_status(repo);
+            }
+            match state {
                 Ok(state) => Ok(Some(state)),
                 // A session has no status file for a moment while it starts
                 // or stops, although it already or still holds the lock.
@@ -846,8 +856,10 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
     let mut late: HashSet<String> = HashSet::new();
     let mut burst_over = false;
     let mut burst_told = false;
-    // Smaller where saving is slow, so that nobody's own save waits long.
+    // Smaller where saving is slow, so that nobody's own save waits long. But
+    // every group costs extra time, so a very big change gets bigger ones.
     let mut group_size = 25;
+    let mut burst_size = 0;
     let mut stopping = false;
     // After an error the files stay pending and are tried again, more slowly.
     let mut failures = 0_u32;
@@ -1030,6 +1042,8 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     .collect();
                 let together = bulk && (stopping || own.is_empty());
                 let eligible: HashSet<_> = if together && !stopping {
+                    burst_size = burst_size.max(pending.len());
+                    group_size = group_size.clamp((burst_size / 40).clamp(12, 50), 50);
                     let burst = pending.keys().filter(|name| in_burst(name));
                     burst.take(group_size).cloned().collect()
                 } else {
@@ -1110,9 +1124,9 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 if together && !stopping {
                     let took = begun.elapsed();
                     if took > Duration::from_millis(300) {
-                        group_size = (group_size / 2).max(6);
+                        group_size /= 2;
                     } else if took < Duration::from_millis(120) {
-                        group_size = (group_size * 2).min(50);
+                        group_size *= 2;
                     }
                 }
                 if failed && !stopping && failures < 12 {
@@ -1161,6 +1175,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     late.clear();
                     burst_over = false;
                     burst_told = false;
+                    burst_size = 0;
                     bulk = false;
                 }
                 if !bulk && let Err(error) = persist_status(&repo, &state) {
