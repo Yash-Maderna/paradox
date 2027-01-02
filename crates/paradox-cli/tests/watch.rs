@@ -1282,3 +1282,24 @@ fn status_names_changed_files_that_are_never_saved() {
     assert!(said.contains("larger than 2048 KB: big.sql"), "{said}");
     watch.stop();
 }
+
+#[cfg(windows)]
+#[test]
+fn a_background_session_has_a_console_for_the_git_calls() {
+    let temp = fixture(1);
+    let root = temp.path();
+    px(root, &["watch", "--background"]);
+    let state: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(".git/paradox/watch.json")).unwrap()).unwrap();
+    // Another program can only join the console of one that has it.
+    let script = format!(
+        "$k = Add-Type -PassThru -Name K -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern bool FreeConsole(); [DllImport(\"kernel32.dll\")] public static extern bool AttachConsole(uint id);'; [void]$k::FreeConsole(); if ($k::AttachConsole({})) {{ exit 7 }} else {{ exit 8 }}",
+        state["pid"]
+    );
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .output()
+        .unwrap();
+    px(root, &["watch", "--stop"]);
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+}
