@@ -422,6 +422,7 @@ fn what_was_staged_counts_and_merges_are_looked_at() {
         said(&output)
     );
 
+    git(root, &["restore", "a.ts"]);
     git(root, &["switch", "-qc", "theirs", "HEAD~1"]);
     fs::write(root.join("a.ts"), "theirs\n//> colleague\n").unwrap();
     git(root, &["commit", "-qnam", "theirs"]);

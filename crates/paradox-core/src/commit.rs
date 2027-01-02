@@ -597,7 +597,7 @@ pub fn note_warning(repo: &Repo, in_hook: bool) -> Result<Option<String>> {
             Ok(path) if !in_hook && !note.path.starts_with('-') && !path.starts_with("-") => {
                 path.to_string_lossy().replace('\\', "/")
             }
-            _ => format!(":/{}", note.path),
+            _ => format!(":(top){}", note.path),
         };
         let plain = |c: char| c.is_alphanumeric() || "/._-:".contains(c);
         again.push(' ');
