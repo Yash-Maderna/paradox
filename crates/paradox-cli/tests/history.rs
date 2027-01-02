@@ -557,4 +557,9 @@ fn other_line_endings_and_filters_do_not_confuse_the_first_version() {
     git(path, &["config", "filter.loud.smudge", "touch ran; cat"]);
     assert!(success(path, &["loops", "a.ts"]).contains("+3 -0"));
     assert!(!path.join("ran").exists());
+    for other in ["ident", "working-tree-encoding=ISO-8859-1"] {
+        fs::write(path.join(".gitattributes"), format!("a.ts {other}\n")).unwrap();
+        let list = success(path, &["loops", "a.ts"]);
+        assert!(list.contains("+3 -0"), "{other}: {list}");
+    }
 }

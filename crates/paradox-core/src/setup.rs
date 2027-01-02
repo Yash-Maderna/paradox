@@ -739,7 +739,7 @@ pub fn install(repo: Repo, exe: &Path) -> Result<()> {
 
 /// Whether `paradox init` was run here and not taken back.
 pub fn installed(repo: &Repo) -> bool {
-    manifest_path(repo).exists() || repo.store.join("setup-hooks.json").exists()
+    manifest_path(repo).exists()
 }
 
 /// Worktrees that still exist; a deleted one can no longer own a hook.
@@ -838,7 +838,7 @@ pub fn uninstall(repo: Repo) -> Result<bool> {
 
 pub fn agent_rule(guide: Option<&Path>) -> String {
     let mut rule = String::from(
-        "Paradox agent rules:\nBefore each edit, write a fresh one-line message on line 1 (line 2 after a shebang or <?php), in exactly one of these forms: //> message for JavaScript, TypeScript, Java, C, C++, C#, Go, Rust, Swift, Kotlin and PHP; #> message for Python, Ruby, shell, PowerShell, YAML and TOML; --> message for SQL and Lua; ;> message for Lisp, Clojure and INI; %> message for TeX and Erlang; /*> message */ for CSS; <!--> message --> for XML and Markdown, including the closing part. In HTML write no message: a browser would show it on the page. In every other kind of file, JSON too, write none either: it would be committed as text. Those files are labelled automatically.\nUse paradox instead of git; commit with paradox commit. Never undo with raw git reset --hard, checkout -- or clean: inspect paradox loops, compare, then rewind.\nAfter creating a file, run paradox track <file>. If your tool has no post-edit hook, ensure paradox watch is running: explicitly start paradox watch --background, or tell the user if it cannot start. Nothing starts it automatically.\n",
+        "Paradox agent rules:\nBefore each edit, write a fresh one-line message on line 1 (line 2 after a shebang or <?php), in exactly one of these forms: //> message for JavaScript, TypeScript, Java, C, C++, C#, Go, Rust, Swift, Kotlin and PHP; #> message for Python, Ruby, shell, PowerShell, YAML and TOML; --> message for SQL and Lua; ;> message for Lisp, Clojure and INI; %> message for TeX and Erlang; /*> message */ for CSS; <!--> message --> for Markdown, including the closing part, unless the file starts with ---. In HTML write no message, because a browser shows it on the page, and none in XML, where nothing may stand before the first line. In every other kind of file, JSON too, write none either: it would be committed as text. Those files are labelled automatically.\nUse paradox instead of git; commit with paradox commit. Never undo with raw git reset --hard, checkout -- or clean: inspect paradox loops, compare, then rewind.\nAfter creating a file, run paradox track <file>. If your tool has no post-edit hook, ensure paradox watch is running: explicitly start paradox watch --background, or tell the user if it cannot start. Nothing starts it automatically.\n",
     );
     if let Some(path) = guide {
         rule.push_str(&format!("Read the Paradox guide at {}\n", path.display()));

@@ -672,3 +672,18 @@ fn only_empty_folders_that_paradox_made_go_when_it_is_taken_out() {
     ok(px(root, &["init", "--uninstall"]));
     assert!(root.join(".claude").is_dir());
 }
+
+#[test]
+fn hooks_that_stay_behind_do_not_make_a_project_look_set_up() {
+    let root = started(&[]);
+    let root = root.path();
+    ok(px(root, &["init"]));
+    // Another hook tool came later, so the old hooks cannot be taken away.
+    fs::create_dir(root.join(".husky")).unwrap();
+    git(root, &["config", "core.hooksPath", ".husky"]);
+    px(root, &["init", "--uninstall"]);
+    assert!(root.join(".git/paradox/setup-hooks.json").exists());
+    let status = px(root, &["watch", "--status"]);
+    let hint = String::from_utf8_lossy(&status.stderr);
+    assert!(hint.contains("not set up in this project"), "{hint}");
+}

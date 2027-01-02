@@ -536,17 +536,32 @@ impl LoopStore {
             return Ok(None);
         }
         // Renamed since: that commit may hold another file under this name. And
-        // with a filter Git holds something else than the file, as for Git LFS.
+        // with these attributes Git holds something else than the file, as for
+        // Git LFS.
         let renamed: bool = self.index.query_row(
             "SELECT EXISTS(SELECT 1 FROM loop_names WHERE id=?1 AND path<>?2)",
             params![record.id, path],
             |row| row.get(0),
         )?;
-        let filter = self
+        let attributes = self
             .repo
-            .git(&["check-attr", "-z", "filter", "--", path])?
+            .git(&[
+                "check-attr",
+                "-z",
+                "filter",
+                "ident",
+                "working-tree-encoding",
+                "--",
+                path,
+            ])?
             .stdout;
-        if renamed || !filter.ends_with(b"\0unspecified\0") && !filter.ends_with(b"\0unset\0") {
+        let fields: Vec<_> = attributes.split(|byte| *byte == 0).collect();
+        let plain_file = fields
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .all(|row| matches!(row[2], b"unspecified" | b"unset"));
+        if renamed || !plain_file {
             return Ok(None);
         }
         let commit = self.git_version(path, &record.head_sha, record.ts, "")?;
