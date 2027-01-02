@@ -1,6 +1,7 @@
 use crate::repo::Repo;
 use crate::store::LoopStore;
 use anyhow::{Context, Result, ensure};
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -282,7 +283,7 @@ pub fn execute_commit(
         .and_then(|store| store.context("another Paradox command is busy"))
         .and_then(|mut store| store.capture(&[]).map(|_| ()))
     {
-        crate::store::log_at(&log, &format!("fallback scan: {error:#}"));
+        crate::store::tell_unkept(&log, &error);
     }
     let existing_index = matches!(stage, StagePolicy::ExistingIndex);
     let may_be_empty = has_option(&args, None, &["--amend", "--allow-empty"]);
@@ -355,6 +356,7 @@ pub fn execute_commit(
     if may_be_empty {
         command.env(MAY_BE_EMPTY, "1");
     }
+    command.env(TELLS, "1");
     let record = if crate::git::ctrl_c_pressed() {
         Err(anyhow::anyhow!("stopped before the commit"))
     } else {
@@ -437,17 +439,32 @@ fn note_staged(hook: &Path, into: &Path) -> Result<()> {
     Ok(())
 }
 
-pub struct MisplacedNote {
+struct Leftover {
     /// Inside the project, with `/` between folders.
-    pub path: String,
-    pub used: &'static str,
-    pub right: &'static str,
+    path: String,
+    line: usize,
+    text: String,
 }
 
-/// Notes that the newest commit brought in because they were written the wrong
-/// way for their kind of file. A line that was there before is not one.
-pub fn misplaced_notes(repo: &Repo) -> Result<Vec<MisplacedNote>> {
-    let output = repo.git(&[
+/// Lines that look like private notes and came in with the newest commit. A
+/// line that was there before is not one.
+fn committed_notes(repo: &Repo) -> Result<Vec<Leftover>> {
+    let rebase = ["rebase-merge", "rebase-apply"]
+        .iter()
+        .any(|name| repo.git_dir.join(name).exists());
+    // A rebase makes old commits again. Only where it stopped can the person
+    // have brought in something new.
+    let stopped = repo
+        .git(&["rev-parse", "--verify", "--quiet", "REBASE_HEAD^{commit}"])
+        .ok()
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned());
+    if rebase && stopped.is_none() {
+        return Ok(Vec::new());
+    }
+    let parents = repo.git(&["rev-parse", "HEAD^@"])?;
+    let parents = String::from_utf8_lossy(&parents.stdout).into_owned();
+    let parents: Vec<_> = parents.split_whitespace().collect();
+    let mut args = vec![
         "diff-tree",
         "--root",
         "--no-commit-id",
@@ -457,9 +474,17 @@ pub fn misplaced_notes(repo: &Repo) -> Result<Vec<MisplacedNote>> {
         "--no-abbrev",
         "--find-renames",
         "--diff-filter=AMR",
-        "HEAD",
-    ])?;
-    let blob = |oid: &str| repo.git(&["cat-file", "blob", oid]).map(|o| o.stdout);
+    ];
+    // A merge is compared with the branch it was made on.
+    if parents.len() > 1 {
+        args.push(parents[0]);
+    }
+    args.push("HEAD");
+    let output = repo.git(&args)?;
+    let mut contents = Contents {
+        repo,
+        running: None,
+    };
     let mut found = Vec::new();
     let mut records = output.stdout.split(|byte| *byte == 0);
     while let Some(header) = records.next() {
@@ -476,37 +501,138 @@ pub fn misplaced_notes(repo: &Repo) -> Result<Vec<MisplacedNote>> {
         let (Ok(name), true) = (std::str::from_utf8(name), fields[1].starts_with("100")) else {
             continue;
         };
-        // The file in the folder tells cheaply that there is nothing to see.
         let path = Path::new(name);
-        let on_disk = repo.root.join(path);
-        if !fs::symlink_metadata(&on_disk).is_ok_and(|meta| meta.is_file()) {
-            continue;
-        }
-        let mut start = Vec::new();
-        let Ok(file) = fs::File::open(on_disk) else {
+        let Some((start, _)) = contents.start(fields[3].as_bytes())? else {
             continue;
         };
-        file.take(4096).read_to_end(&mut start)?;
-        if crate::message::misplaced(path, &start).is_none() {
+        let mut lines = crate::message::leftovers(path, &start);
+        if lines.is_empty() {
             continue;
         }
-        let committed = blob(fields[3])?;
-        let Some((used, right)) = crate::message::misplaced(path, &committed) else {
-            continue;
-        };
-        if !fields[2].bytes().all(|digit| digit == b'0')
-            && crate::message::misplaced(path, &blob(fields[2])?).is_some()
-        {
-            continue;
+        let mut older = vec![fields[2].to_owned()];
+        if !name.contains('\n') {
+            older.extend(
+                parents
+                    .iter()
+                    .skip(1)
+                    .map(|other| format!("{other}:{name}")),
+            );
+            if let (true, Some(stopped)) = (rebase, &stopped) {
+                older.push(format!("{stopped}:{name}"));
+            }
         }
-        found.push(MisplacedNote {
-            path: name.into(),
-            used,
-            right,
-        });
+        let mut known = HashSet::new();
+        for object in older {
+            if object.bytes().all(|digit| digit == b'0') {
+                continue;
+            }
+            if let Some((old, _)) = contents.start(object.as_bytes())? {
+                known.extend(
+                    crate::message::first_lines(&old)
+                        .iter()
+                        .map(|line| String::from_utf8_lossy(line).trim().to_owned()),
+                );
+            }
+        }
+        lines.retain(|(_, text)| !known.contains(text));
+        if let Some((line, text)) = lines.into_iter().next() {
+            found.push(Leftover {
+                path: name.into(),
+                line,
+                text,
+            });
+        }
     }
     Ok(found)
 }
+
+/// What to say when a private note may be in the newest commit, and how to take
+/// it back. Nothing is changed. A Git hook runs in the top folder, so names have
+/// to work from everywhere there.
+pub fn note_warning(repo: &Repo, in_hook: bool) -> Result<Option<String>> {
+    const SHOWN: usize = 5;
+    let notes: Vec<_> = committed_notes(repo)?
+        .into_iter()
+        .filter(|note| !note.path.contains(char::is_control))
+        .collect();
+    if notes.is_empty() {
+        return Ok(None);
+    }
+    let mut said = String::new();
+    let mut again = String::new();
+    for note in notes.iter().take(SHOWN) {
+        let path = Path::new(&note.path);
+        let first =
+            crate::message::misplaced(path, note.text.as_bytes()).filter(|_| note.line == 1);
+        if let Some((used, right)) = first {
+            said += &format!(
+                "paradox: the first line of {} was committed too: \"{used}\" is not a note in this kind of file. Use \"{right}\" there.\n",
+                note.path
+            );
+        } else {
+            let text: String = note
+                .text
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(60)
+                .collect();
+            let why = match crate::message::right_form(path) {
+                _ if crate::message::marker_range(path, note.text.as_bytes()).is_some()
+                    && note.line == 1 =>
+                {
+                    "It was not left out. If everybody may read it, leave it there.".to_owned()
+                }
+                Some(right) => {
+                    format!("Only notes at the very top, written as \"{right}\", are left out.")
+                }
+                None => "No notes are left out of this kind of file.".to_owned(),
+            };
+            said += &format!(
+                "paradox: line {} of {} looks like a private note and was committed too: {text}\n  {why}\n",
+                note.line, note.path
+            );
+        }
+        // The command has to work from the folder the person is in.
+        // Git reads some signs in a name as a pattern for others.
+        let plain = |c: char| c.is_alphanumeric() || "/._-".contains(c);
+        let path = match path.strip_prefix(&repo.prefix) {
+            Ok(path)
+                if !in_hook
+                    && !path.to_string_lossy().starts_with('-')
+                    && path
+                        .to_string_lossy()
+                        .chars()
+                        .all(|c| plain(c) || matches!(c, '\\' | ' ')) =>
+            {
+                path.to_string_lossy().replace('\\', "/")
+            }
+            _ => format!(":(top,literal){}", note.path),
+        };
+        again.push(' ');
+        if path.chars().all(plain) {
+            again.push_str(&path);
+        } else {
+            again.push_str(&crate::setup::shell_quote(&path));
+        }
+    }
+    if notes.len() > SHOWN {
+        said += &format!(
+            "paradox: {} more files have such a line\n",
+            notes.len() - SHOWN
+        );
+    }
+    let line = if notes.len() == 1 {
+        "that line"
+    } else {
+        "those lines"
+    };
+    Ok(Some(format!(
+        "{said}To take it back before you push, while this is your newest commit, delete {line} and run:\n  paradox commit --amend --no-edit{again}"
+    )))
+}
+
+/// Set for a Git that a Paradox command runs: that command tells it itself.
+pub const TELLS: &str = "PARADOX_TELLS";
 
 const MAY_BE_EMPTY: &str = "PARADOX_MAY_BE_EMPTY";
 
@@ -670,6 +796,24 @@ fn build_mandatory_hooks(
 
 /// Read staged header lines without changing the index, objects, or worktree.
 pub fn staged_marker_paths(repo: &Repo) -> Result<Vec<String>> {
+    Ok(staged_notes(repo, None)?
+        .into_iter()
+        .map(|note| String::from_utf8_lossy(&note.name).into_owned())
+        .collect())
+}
+
+/// A staged file with notes at its top.
+struct StagedNote {
+    name: Vec<u8>,
+    mode: String,
+    oid: String,
+    before: String,
+    /// Enough of its start to hold all notes, and where they are in there.
+    start: Vec<u8>,
+    ranges: Vec<std::ops::Range<usize>>,
+}
+
+fn staged_notes(repo: &Repo, index: Option<&Path>) -> Result<Vec<StagedNote>> {
     let mut command = repo.command(&[
         "diff",
         "--cached",
@@ -681,10 +825,14 @@ pub fn staged_marker_paths(repo: &Repo) -> Result<Vec<String>> {
         "--no-textconv",
     ]);
     command.env("GIT_OPTIONAL_LOCKS", "0");
-    let output = crate::git::output_bounded(command, None, 8_388_608)?;
-    ensure!(output.status.success(), "could not inspect staged markers");
-    let mut records = output.stdout.split(|byte| *byte == 0);
-    let mut paths = Vec::new();
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    let output = command.output()?;
+    ensure!(output.status.success(), "could not read staged changes");
+    let mut changed = Vec::new();
+    let mut removed = Vec::new();
+    let mut records = output.stdout.split(|b| *b == 0);
     while let Some(header) = records.next() {
         if header.is_empty() {
             continue;
@@ -694,37 +842,80 @@ pub fn staged_marker_paths(repo: &Repo) -> Result<Vec<String>> {
             .split_ascii_whitespace()
             .collect();
         ensure!(fields.len() == 5, "invalid staged Git header");
-        if !matches!(fields[1], "100644" | "100755") {
-            continue;
-        }
-        let name = String::from_utf8_lossy(name);
-        let name = name.as_ref();
-        if Path::new(name)
-            .extension()
-            .and_then(|value| value.to_str())
-            .is_some_and(|value| value.eq_ignore_ascii_case("json"))
-        {
-            continue;
-        }
-        let mut child = repo
-            .command(&["cat-file", "blob", fields[3]])
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let result = (|| -> Result<Vec<u8>> {
-            let mut reader = BufReader::new(child.stdout.take().context("missing blob output")?);
-            Ok(note_lines(&mut reader)?.unwrap_or_else(|| b"\n".to_vec()))
-        })();
-        if result.as_ref().is_ok_and(Vec::is_empty) {
-            ensure!(child.wait()?.success(), "could not inspect staged blob");
-        } else {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        if crate::message::marker_range(Path::new(name), &result?).is_some() {
-            paths.push(name.to_owned());
+        // Git file names are bytes; only the ending matters for the note.
+        let json = String::from_utf8_lossy(name)
+            .to_ascii_lowercase()
+            .ends_with(".json");
+        if fields[4] == "D" {
+            removed.push((name, fields[2]));
+        } else if matches!(fields[1], "100644" | "100755") && !json {
+            changed.push((name, fields[1], fields[2], fields[3]));
         }
     }
-    Ok(paths)
+    let mut contents = Contents {
+        repo,
+        running: None,
+    };
+    let mut found = Vec::new();
+    for (name, mode, before, oid) in changed {
+        let shown = String::from_utf8_lossy(name).into_owned();
+        let path = Path::new(&shown);
+        let Some((start, complete)) = contents.start(oid.as_bytes())? else {
+            anyhow::bail!("Git could not read staged content");
+        };
+        let none = HashSet::new();
+        if crate::message::notes(path, &start, complete, &none)?.is_empty() {
+            continue;
+        }
+        // Real content can look like a note in some kinds of file. What a
+        // version in Git already begins with is no private note.
+        let mut older = vec![before.as_bytes().to_vec()];
+        // Most of them stand for a renamed file; the likely ones come first.
+        let file = |name: &[u8]| name.rsplit(|byte| *byte == b'/').next().map(<[u8]>::to_vec);
+        let likely = |(gone, was): &&(&[u8], &str)| *was == oid || file(gone) == file(name);
+        older.extend(
+            removed
+                .iter()
+                .filter(likely)
+                .chain(removed.iter().filter(|other| !likely(other)))
+                .take(100)
+                .map(|(_, oid)| oid.as_bytes().to_vec()),
+        );
+        if !name.contains(&b'\n') {
+            for (other, suffix) in [
+                ("MERGE_HEAD", ""),
+                ("REBASE_HEAD", ""),
+                ("CHERRY_PICK_HEAD", ""),
+                ("REVERT_HEAD", "^"),
+            ] {
+                let text = fs::read_to_string(repo.git_dir.join(other)).unwrap_or_default();
+                for sha in text.split_whitespace() {
+                    older.push([sha.as_bytes(), suffix.as_bytes(), b":", name].concat());
+                }
+            }
+        }
+        let mut known = HashSet::new();
+        for object in older {
+            if object.iter().all(|digit| *digit == b'0') {
+                continue;
+            }
+            if let Some((old, _)) = contents.start(&object)? {
+                known.extend(crate::message::first_lines(&old));
+            }
+        }
+        let ranges = crate::message::notes(path, &start, complete, &known)?;
+        if !ranges.is_empty() {
+            found.push(StagedNote {
+                name: name.to_vec(),
+                mode: mode.to_owned(),
+                oid: oid.to_owned(),
+                before: before.to_owned(),
+                start,
+                ranges,
+            });
+        }
+    }
+    Ok(found)
 }
 
 fn index_path(repo: &Repo) -> Result<PathBuf> {
@@ -732,44 +923,6 @@ fn index_path(repo: &Repo) -> Result<PathBuf> {
     Ok(PathBuf::from(
         std::str::from_utf8(&output.stdout)?.trim_end_matches(['\r', '\n']),
     ))
-}
-
-/// The line that can hold a note, and a script's first line before it. None if
-/// the file starts with a very long line that is no note.
-fn note_lines(reader: &mut impl BufRead) -> Result<Option<Vec<u8>>> {
-    let mut prefix = Vec::new();
-    for line in 0..2 {
-        let start = prefix.len();
-        Read::by_ref(reader)
-            .take(65_537)
-            .read_until(b'\n', &mut prefix)?;
-        let value = &prefix[start..];
-        if value.len() > 65_536 {
-            let possible = [
-                b"//>".as_slice(),
-                b"#>",
-                b"--",
-                b";>",
-                b"%>",
-                b"/*>",
-                b"<!-->",
-                b"#!",
-            ]
-            .iter()
-            .any(|p| value.starts_with(p));
-            ensure!(
-                !possible,
-                "message line exceeds 64 KiB; shorten it before committing"
-            );
-            return Ok(None);
-        }
-        let first = value.strip_suffix(b"\n").unwrap_or(value);
-        let first = first.strip_suffix(b"\r").unwrap_or(first);
-        if line == 1 || !(first.starts_with(b"#!") || first == b"<?php") {
-            break;
-        }
-    }
-    Ok(Some(prefix))
 }
 
 /// One `git cat-file` that answers for many files. Starting one for each of a
@@ -797,7 +950,9 @@ impl Contents<'_> {
     }
 
     /// Whether the staged file starts with a note that has to be taken out.
-    fn has_note(&mut self, path: &Path, oid: &str) -> Result<bool> {
+    /// The start of a file in Git, and whether that is all of it. None if there
+    /// is no such file.
+    fn start(&mut self, object: &[u8]) -> Result<Option<(Vec<u8>, bool)>> {
         if self.running.is_none() {
             let mut child = self
                 .repo
@@ -810,18 +965,24 @@ impl Contents<'_> {
             self.running = Some((child, input, output));
         }
         let (_, input, output) = self.running.as_mut().context("Git is not running")?;
-        input.write_all(format!("{oid}\n").as_bytes())?;
+        input.write_all(&[object, b"\n"].concat())?;
         input.flush()?;
-        let mut header = String::new();
-        Read::by_ref(output).take(256).read_line(&mut header)?;
+        let mut header = Vec::new();
+        Read::by_ref(output)
+            .take(65_536)
+            .read_until(b'\n', &mut header)?;
+        let header = String::from_utf8_lossy(&header);
+        if header.ends_with(" missing\n") {
+            return Ok(None);
+        }
         let fields: Vec<_> = header.split_ascii_whitespace().collect();
-        ensure!(
-            fields.len() == 3 && fields[0] == oid && fields[1] == "blob",
-            "Git could not read staged content"
-        );
+        ensure!(fields.len() == 3, "Git could not read staged content");
         let size: u64 = fields[2].parse()?;
         let mut body = Read::by_ref(output).take(size);
-        let prefix = note_lines(&mut body)?;
+        let mut start = Vec::new();
+        Read::by_ref(&mut body)
+            .take(START)
+            .read_to_end(&mut start)?;
         if body.limit() > 8_388_608 {
             // Quicker to start again than to read a huge file to its end.
             self.stop();
@@ -831,31 +992,24 @@ impl Contents<'_> {
             output.read_exact(&mut end)?;
             ensure!(end == *b"\n", "Git could not read staged content");
         }
-        Ok(prefix.is_some_and(|prefix| crate::message::marker_range(path, &prefix).is_some()))
+        Ok((fields[1] == "blob").then_some((start, size <= START)))
     }
 }
 
-/// Stream the body through Git; memory is bounded by two permitted header lines.
-fn stripped_blob(repo: &Repo, path: &Path, oid: &str) -> Result<Option<String>> {
-    if path
-        .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.eq_ignore_ascii_case("json"))
-    {
-        return Ok(None);
-    }
+/// More than this at the top of a file are no notes.
+const START: u64 = 262_144;
+
+/// The same file without its notes, streamed through Git whatever its size.
+fn stripped_blob(repo: &Repo, note: &StagedNote) -> Result<String> {
     let mut source = repo
-        .command(&["cat-file", "blob", oid])
+        .command(&["cat-file", "blob", &note.oid])
         .stdout(Stdio::piped())
         .spawn()?;
-    let result = (|| -> Result<Option<String>> {
+    let result = (|| -> Result<String> {
         let mut reader = BufReader::new(source.stdout.take().context("missing blob output")?);
-        let Some(prefix) = note_lines(&mut reader)? else {
-            return Ok(None);
-        };
-        let Some(range) = crate::message::marker_range(path, &prefix) else {
-            return Ok(None);
-        };
+        let mut start = vec![0; note.start.len()];
+        reader.read_exact(&mut start)?;
+        ensure!(start == note.start, "Git gave other content than before");
         let mut hash = repo
             .command(&["hash-object", "-w", "--stdin"])
             .stdin(Stdio::piped())
@@ -863,8 +1017,12 @@ fn stripped_blob(repo: &Repo, path: &Path, oid: &str) -> Result<Option<String>> 
             .spawn()?;
         let write = (|| -> Result<()> {
             let mut input = hash.stdin.take().context("missing hash input")?;
-            input.write_all(&prefix[..range.start])?;
-            input.write_all(&prefix[range.end..])?;
+            let mut at = 0;
+            for range in &note.ranges {
+                input.write_all(&start[at..range.start])?;
+                at = range.end;
+            }
+            input.write_all(&start[at..])?;
             std::io::copy(&mut reader, &mut input)?;
             Ok(())
         })();
@@ -887,7 +1045,7 @@ fn stripped_blob(repo: &Repo, path: &Path, oid: &str) -> Result<Option<String>> 
             matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()),
             "invalid Git object ID"
         );
-        Ok(Some(oid))
+        Ok(oid)
     })();
     let _ = source.kill();
     let _ = source.wait();
@@ -965,56 +1123,21 @@ fn strip_index(repo: &Repo, committed_only: bool) -> Result<Vec<String>> {
                 .status()?;
             ensure!(status.success(), "could not initialize temporary Git index");
         }
-        let output = repo
-            .command(&[
-                "diff",
-                "--cached",
-                "--raw",
-                "--no-abbrev",
-                "-z",
-                "--no-renames",
-                "--no-ext-diff",
-                "--no-textconv",
-            ])
-            .env("GIT_INDEX_FILE", &*temporary)
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .output()?;
-        ensure!(output.status.success(), "could not read staged changes");
-        let mut records = output.stdout.split(|b| *b == 0);
         let mut updates = Vec::new();
         let mut names = Vec::new();
-        let mut contents = Contents {
-            repo,
-            running: None,
-        };
-        while let Some(header) = records.next() {
-            if header.is_empty() {
+        for note in staged_notes(repo, Some(&temporary))? {
+            let oid = stripped_blob(repo, &note)?;
+            if committed_only && oid != note.before {
                 continue;
             }
-            let name = records.next().context("invalid staged Git record")?;
-            let fields: Vec<_> = std::str::from_utf8(header)?
-                .split_ascii_whitespace()
-                .collect();
-            ensure!(fields.len() == 5, "invalid staged Git header");
-            if !matches!(fields[1], "100644" | "100755") {
-                continue;
-            }
-            // Git file names are bytes; only the ending matters for the note.
-            let shown = String::from_utf8_lossy(name).into_owned();
-            if shown.to_ascii_lowercase().ends_with(".json")
-                || !contents.has_note(Path::new(&shown), fields[3])?
-            {
-                continue;
-            }
-            if let Some(oid) = stripped_blob(repo, Path::new(&shown), fields[3])? {
-                if committed_only && oid != fields[2] {
-                    continue;
-                }
-                updates.extend_from_slice(format!("{} {oid}\t", fields[1]).as_bytes());
-                updates.extend_from_slice(name);
-                updates.push(0);
-                names.push(shown);
-            }
+            updates.extend_from_slice(format!("{} {oid}\t", note.mode).as_bytes());
+            updates.extend_from_slice(&note.name);
+            updates.push(0);
+            let name = String::from_utf8_lossy(&note.name);
+            names.push(match note.ranges.len() {
+                1 => name.into_owned(),
+                lines => format!("{name} ({lines} lines)"),
+            });
         }
         if names.is_empty() {
             return Ok(names);

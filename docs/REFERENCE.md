@@ -132,16 +132,55 @@ contents before releasing; repeated saves coalesce. Editor saves run asynchronou
 A tracked file disappearing records a `deleted` loop without a blob. Reappearing
 at the same path continues its history; rewind can restore a pre-deletion version.
 
+### The order of the steps, and a power cut
+
+1. The contents of a version are written to a new file, which is handed to the drive
+   and only then gets its final name. The folder is handed to the drive as well.
+2. Paradox waits until the drive itself has the contents. On Linux and Windows every
+   file waits for that by itself (`fsync`, `FlushFileBuffers`). On macOS a single save
+   waits with `F_FULLFSYNC`; many files at once are each handed over with `fsync`, and
+   one `F_FULLFSYNC` of a new small file then empties the cache of the whole drive, as
+   in Git's batch mode. If that fails, none of them counts, and each is saved by itself.
+3. Only then does the list (SQLite) name the versions.
+4. The list itself is on the drive before the command ends, on macOS with
+   `F_FULLFSYNC` as well.
+
+So the list never names a version whose contents are not on the drive. The other way
+round is possible: after a power cut between steps 2 and 4, contents can lie there
+that the list does not name. The command had not ended then, the file still counts as
+changed, and the next look saves it. When another Paradox command is busy, `loop` only
+leaves a note, and that command makes the copy just after.
+
+A drive that says it has written something and has not can break any program's promise.
+The simulated power cuts run on Linux (ext4, XFS, btrfs). For macOS the order of the
+steps is checked, and for Windows only ended programs; no plug was ever pulled.
+
 Messages use `//>`, `#>`, `-->`, `-- >`, `;>`, `%>`, `/*> message */` or
-`<!--> message -->` on the first line. Shebang and standalone `<?php` files use
-line two. Closed markers must end on that line; code after a closing delimiter
+`<!--> message -->` on the first line. After `#!` and `<?php` lines it is the next
+line. Closed markers must end on that line; code after a closing delimiter
 is not a marker. Many kinds of file accept only their own forms:
 `#>` is a note in Python but text in Markdown, and `.txt` files accept only `//>`.
 In kinds that Paradox does not know, and in C-like languages, `//>`, `#>`, `/*>`
 and `<!-->` all count, and that line is left out of commits.
-After `paradox commit`, a new first line such as `//> text` in a Python file is named with
-the right form and a way to take it back; plain `git commit` does not give this warning.
-Scala's `//> using` and markers without text are left alone. An unchanged message line gets an automatic diff label instead.
+Notes that stand together at the top are all left out of a commit, also indented and with
+empty lines, `#!` or `<?php` between them; only the first names the version. Only whole,
+correctly written note lines go. A line stays when the last commit already has it in that
+file, in a file that is removed or renamed in the same commit, or in the commit that is
+being merged, picked, rebased or reverted: it is not private any more. A note below a line
+that stays is committed and named. After `merge --squash`, `reset --soft`, or when a file
+is copied or taken from another branch, Paradox cannot know that, and a real first line
+that looks like a note is left out. When more than one line of a file is left out, the
+message says how many. Nothing in your own file changes. Output in R files (`#> [1] 3`),
+`--> statement-breakpoint` in SQL and `%> @file` in MATLAB are no notes.
+
+After a commit Paradox looks at the first 20 lines of the changed files. If a new line
+looks like a note, it names the first one in each file, for up to five files, with the
+command that takes it back before a push. It looks for every form at the top, below that
+for `//>` everywhere and for the other forms where they are rarely anything else. It cannot look where no hook runs: after `git am`,
+`git rebase --apply`, or in a clone without `paradox init`; and not into files that a Git
+filter packs or whose names are not UTF-8 or contain line breaks.
+In Scala and Java `//> using` is real content and is committed; so are markers
+without text. An unchanged message line gets an automatic diff label instead.
 JSON always gets an automatic label. No working file is edited by capture.
 Loop storage requires UTF-8 paths. Repository paths containing line breaks are
 refused because discovery output would be ambiguous; Git pass-through still
@@ -252,7 +291,8 @@ Commit auto-stages everything, or only the supplied paths. Git prepares the comm
 normally; Paradox then strips valid message lines from the staged bytes while
 preserving modes and all remaining bytes. Working files keep their message lines,
 so Git can report them modified after commit. Capture failures are logged;
-stripping errors stop the commit to prevent message leakage. `paradox commit
+stripping errors, and a project folder Paradox cannot read, stop the commit to prevent
+message leakage. `paradox commit
 --no-verify` skips user pre-commit/commit-msg checks while still stripping; raw
 `git commit --no-verify` retains Git's normal hook-bypass behavior. A normal raw
 Git commit uses the installed stripping and retention hooks.
@@ -378,7 +418,9 @@ that repository on exit. It enforces the same stored per-OS ceiling.
 Rebase conflict continuation has one safety restriction: remove any first-line
 note from each resolved working file and stage it again before using
 Continue. The browser page and `paradox rebase --continue` check this; plain
-`git rebase --continue` commits what was staged, including a marker. They refuse a file with a note without changing files or the
+`git rebase --continue` commits what was staged, including a marker. So does plain
+`git am --continue`; `paradox am --continue` stops first, if the note stands at the very top. In the `edit` step of
+`git rebase -i`, commit with `--amend` before you continue. They refuse a file with a note without changing files or the
 index, because Git requires working/index equality and may select its commit
 tree before running commit hooks. A rebase `prepare-commit-msg` hook that changes
 what is staged also stops the browser page; that user hook may already
@@ -396,7 +438,11 @@ disable idle exit. Only folders with tracked files are watched, never
 `node_modules`, `target`, `dist`, `build`, `out` or `.next`, and no files that
 `.gitignore` names; `--status` says how many tracked files that leaves out, and
 `paradox loop` still saves them. There is a
-300 ms per-file debounce and bulk-operation protection. Linux users get an exact
+300 ms per-file debounce. When more than 50 files change at once, such as on a
+branch switch, saving them starts after one quiet second, at the latest after
+eight, and goes on in groups, for a very big change up to several minutes. What you
+save yourself meanwhile goes first. A version that is overwritten before its turn is
+not kept. Linux users get an exact
 coverage warning if the inotify watch limit is too low; `--status` repeats it. Raise
 `fs.inotify.max_user_watches` with `sysctl` as the warning describes.
 A file that changes all the time is still saved every few seconds, and stopping

@@ -510,6 +510,69 @@ fn has_copy(root: &Path, file: &str, wanted: &[u8]) -> bool {
     })
 }
 
+/// How long a version has to stand in the tests below: 1.5 seconds, or longer on
+/// a machine so busy that even an ordinary save takes more than half a second.
+fn standing_time(root: &Path) -> Duration {
+    fs::write(root.join("src/1.ts"), "ordinary save\n").unwrap();
+    let begun = Instant::now();
+    wait_for(|| has_copy(root, "src/1.ts", b"ordinary save\n"));
+    let ordinary = begun.elapsed();
+    println!("an ordinary save took {ordinary:?}");
+    std::thread::sleep(Duration::from_millis(2500));
+    (ordinary * 3).max(Duration::from_millis(1500))
+}
+
+#[test]
+fn a_save_right_after_a_bulk_change_is_not_held_back() {
+    let temp = fixture(60);
+    let root = temp.path();
+    let mut watch = Session::start(root);
+    let stands = standing_time(root);
+    for number in 0..60 {
+        fs::write(
+            root.join(format!("src/{number}.ts")),
+            format!("switched {number}\n"),
+        )
+        .unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(700));
+    // Each stands for less time than a burst used to be waited for.
+    for text in ["one\n", "two\n", "three\n"] {
+        fs::write(root.join("src/0.ts"), text).unwrap();
+        std::thread::sleep(stands);
+    }
+    wait_for(|| has_copy(root, "src/0.ts", b"three\n"));
+    wait_for(|| has_copy(root, "src/59.ts", b"switched 59\n"));
+    for text in ["one\n", "two\n"] {
+        assert!(has_copy(root, "src/0.ts", text.as_bytes()), "{text}");
+    }
+    watch.stop();
+}
+
+#[test]
+fn a_save_while_git_keeps_writing_its_index_is_not_held_back() {
+    let temp = fixture(60);
+    let root = temp.path();
+    let mut watch = Session::start(root);
+    let stands = standing_time(root);
+    // As in a rebase, where every step writes the index.
+    let index = root.join(".git/index");
+    let list = fs::read(&index).unwrap();
+    for _ in 0..400 {
+        fs::write(root.join(".git/index.next"), &list).unwrap();
+        let _ = fs::rename(root.join(".git/index.next"), &index);
+    }
+    for text in ["one\n", "two\n", "three\n"] {
+        fs::write(root.join("src/0.ts"), text).unwrap();
+        std::thread::sleep(stands);
+    }
+    wait_for(|| has_copy(root, "src/0.ts", b"three\n"));
+    for text in ["one\n", "two\n"] {
+        assert!(has_copy(root, "src/0.ts", text.as_bytes()), "{text}");
+    }
+    watch.stop();
+}
+
 #[test]
 fn a_file_that_never_rests_does_not_stop_other_saves_after_a_bulk_change() {
     let temp = fixture(60);
@@ -1201,5 +1264,139 @@ fn files_that_git_itself_changed_before_the_start_are_no_changes() {
     wait_for(|| !store(root).loops("src/2.ts").unwrap().is_empty());
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(count(root), before + 1);
+    watch.stop();
+}
+
+#[test]
+fn status_names_changed_files_that_are_never_saved() {
+    let temp = fixture(1);
+    let root = temp.path();
+    fs::write(root.join("big.sql"), "1\n").unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "big"]);
+    let mut watch = Session::start(root);
+    let said = px(root, &["watch", "--status"]);
+    assert!(!said.contains("not saved"), "{said}");
+    fs::write(root.join("big.sql"), "x\n".repeat(1_200_000)).unwrap();
+    let said = px(root, &["watch", "--status"]);
+    assert!(said.contains("larger than 2048 KB: big.sql"), "{said}");
+    watch.stop();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_background_session_has_a_console_for_the_git_calls() {
+    let temp = fixture(1);
+    let root = temp.path();
+    px(root, &["watch", "--background"]);
+    let state: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(".git/paradox/watch.json")).unwrap()).unwrap();
+    // Another program can only join the console of one that has it.
+    let script = format!(
+        "$k = Add-Type -PassThru -Name K -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern bool FreeConsole(); [DllImport(\"kernel32.dll\")] public static extern bool AttachConsole(uint id);'; [void]$k::FreeConsole(); if ($k::AttachConsole({})) {{ exit 7 }} else {{ exit 8 }}",
+        state["pid"]
+    );
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .output()
+        .unwrap();
+    px(root, &["watch", "--stop"]);
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+}
+
+/// A formatter goes over many files and, before all of them are saved, over them
+/// again. What was already saved must stay.
+#[test]
+fn a_second_bulk_change_removes_no_version_of_the_first() {
+    let files = 1500;
+    let temp = fixture(files);
+    let root = temp.path();
+    let mut watch = Session::start(root);
+    let write_all = |text: &str| {
+        for number in 0..files {
+            fs::write(root.join(format!("src/{number}.ts")), text).unwrap();
+        }
+    };
+    let saved = || {
+        let store = store(root);
+        let mut rows = store
+            .index
+            .prepare("SELECT id FROM loops ORDER BY id")
+            .unwrap();
+        rows.query_map([], |row| row.get::<_, i64>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    write_all("first\n");
+    wait_for(|| !saved().is_empty());
+    let first = saved();
+    write_all("second\n");
+    println!("{} of {files} were saved before the second", first.len());
+    wait_in(root, 240, || {
+        (0..files).all(|number| has_copy(root, &format!("src/{number}.ts"), b"second\n"))
+    });
+    watch.stop();
+    let after: std::collections::HashSet<_> = saved().into_iter().collect();
+    let gone = first.iter().filter(|id| !after.contains(id)).count();
+    assert_eq!(gone, 0, "of {} versions", first.len());
+}
+
+/// A log that is written all the time must not make a bulk change look unfinished.
+#[test]
+fn a_busy_log_does_not_hold_saves_back_after_a_bulk_change() {
+    let temp = fixture(60);
+    let root = temp.path();
+    let mut watch = Session::start(root);
+    let stands = standing_time(root);
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut line = 0;
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                line += 1;
+                fs::write(root.join("src/2.ts"), format!("log line {line}\n")).unwrap();
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        });
+        for number in 3..60 {
+            fs::write(root.join(format!("src/{number}.ts")), "switched\n").unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(700));
+        for text in ["one\n", "two\n", "three\n"] {
+            fs::write(root.join("src/3.ts"), text).unwrap();
+            std::thread::sleep(stands);
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    wait_for(|| has_copy(root, "src/3.ts", b"three\n"));
+    for text in ["one\n", "two\n"] {
+        assert!(has_copy(root, "src/3.ts", text.as_bytes()), "{text}");
+    }
+    watch.stop();
+}
+
+/// The last files of a bulk change can be saved as somebody's own work. It is over
+/// then too, and `--status` counts on.
+#[test]
+fn a_bulk_change_whose_last_files_are_edited_again_comes_to_an_end() {
+    let temp = fixture(60);
+    let root = temp.path();
+    let mut watch = Session::start(root);
+    let write = |from: usize, to: usize, text: &str| {
+        for number in from..to {
+            fs::write(root.join(format!("src/{number}.ts")), text).unwrap();
+        }
+    };
+    write(0, 45, "one\n");
+    std::thread::sleep(Duration::from_millis(700));
+    write(45, 55, "one\n");
+    std::thread::sleep(Duration::from_millis(600));
+    write(45, 55, "two\n");
+    wait_for(|| (45..55).all(|number| has_copy(root, &format!("src/{number}.ts"), b"two\n")));
+    wait_in(root, 20, || {
+        let status = px(root, &["watch", "--status"]);
+        status.contains(&format!("loops_created={}", count(root)))
+    });
     watch.stop();
 }

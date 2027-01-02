@@ -65,6 +65,30 @@ pub fn hooks_dir(repo: &Repo) -> Result<PathBuf> {
     ))
 }
 
+/// Husky and others can take the place of our hook after `init`.
+pub fn notes_unguarded(repo: &Repo) -> Option<String> {
+    let manifest = repo.store.join("setup-hooks.json");
+    if !manifest.exists() || load_manifest_at(&manifest).ok()?.hooks.is_empty() {
+        return None;
+    }
+    let hook = hooks_dir(repo).ok()?.join("pre-commit");
+    let ours = |path: &Path| {
+        runnable(path) && fs::read_to_string(path).is_ok_and(|text| text.contains(MANAGED))
+    };
+    // The tool pre-commit keeps the hook it found under this name and runs it.
+    if ours(&hook) || ours(&hook.with_file_name("pre-commit.legacy")) {
+        return None;
+    }
+    let what = if shared_hooks(repo, hook.parent()?).unwrap_or(false) {
+        "use `paradox commit`"
+    } else {
+        "run `paradox init` again, or use `paradox commit`"
+    };
+    Some(format!(
+        "plain `git commit` does not leave private notes out, because the Git hook of Paradox is not in use: {what}"
+    ))
+}
+
 // Renaming a shell hook must not change basename "$0" (used by Husky).
 // Other interpreters and native executables keep their existing delegation.
 fn renamed_shell_hook(previous: &Path) -> Option<(String, PathBuf)> {
@@ -122,19 +146,29 @@ fn renamed_shell_hook(previous: &Path) -> Option<(String, PathBuf)> {
 /// A moved program is looked up again. When it is gone the commit goes ahead,
 /// unless a message line that Paradox would have removed is about to be committed.
 const MISSING_BEFORE_COMMIT: &str = r#"if [ ! -x "$paradox_exe" ] && ! paradox_exe=$(command -v paradox); then
-  if git diff --cached --text --unified=0 --no-color --no-ext-diff --no-textconv -- ':(top)' ':(top,exclude,icase)*.json' | LC_ALL=C awk '
+  if git diff --cached --text --unified=3 --no-color --no-ext-diff --no-textconv -- ':(top)' ':(top,exclude,icase)*.json' | LC_ALL=C awk '
     function note(text) {
       sub(/^\357\273\277/, "", text)
-      if (text !~ /^(\/\/>|#>|;>|%>|\/\*>|<!-->|--[ \t]*>)[ \t]*[^ \t]/ || text ~ /^\/\/> using /) return 0
+      if (text !~ /^(\/\/>|#>|;>|%>|\/\*>|<!-->|--[ \t]*>)[ \t]*[^ \t]/ ) return 0
+      if (text ~ /^\/\/> using / && file ~ /\.(scala|sc|java)$/) return 0
       if (file ~ /\.(log|csv|tsv|patch|diff|hs|lhs)$/) return 0
       if (file ~ /\.(txt|text|rst|adoc|org)$/) return text ~ /^\/\/>/
       if (file ~ /\.(md|markdown|mdx|html|htm|xhtml|xml|svg|xaml)$/) return text ~ /^<!-->/
       return 1
     }
-    /^diff --git / { line = 0; file = ""; next }
+    # Lines that have to stand before everything else, so a note comes after them.
+    function start(text) {
+      sub(/^\357\273\277/, "", text)
+      return text ~ /^#!/ || (tolower(substr(text, 1, 5)) == "<?php" && text !~ /\?>/)
+    }
+    /^diff --git / { line = 0; top = 1; file = ""; next }
     /^\+\+\+ / && !line { file = tolower($0); sub(/[" \t]+$/, "", file); next }
     /^@@/ { split($3, at, /[+,]/); line = at[2]; next }
-    /^\+/ { if (line && line <= 2 && note(substr($0, 2))) found = 1; line++ }
+    /^[+ ]/ && line {
+      if (/^\+/ && (line <= 2 || line == top) && note(substr($0, 2))) found = 1
+      if (line == top && start(substr($0, 2))) top++
+      line++
+    }
     END { exit !found }'
   then
     echo 'paradox: the program was moved or removed, so its message lines (such as //> note) cannot be taken out. Nothing was committed. Remove those lines, or install Paradox again and run: paradox init' >&2
@@ -577,7 +611,7 @@ pub fn install(repo: Repo, exe: &Path) -> Result<()> {
                 Some(event),
                 true,
             )?;
-            if record.script != script || !path.exists() {
+            if record.script != script || !runnable(&path) {
                 atomic_write(&path, script.as_bytes())?;
                 executable(&path)?;
                 record.script = script;

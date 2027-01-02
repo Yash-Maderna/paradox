@@ -39,6 +39,13 @@ fn capture(args: &[OsString], index: usize) {
     let repo = match paradox_core::repo::Repo::discover(&args[..index]) {
         Ok(repo) => repo,
         Err(error) => {
+            if options.hook.as_deref() == Some("pre-commit") {
+                // Without the project no note can be taken out.
+                eprintln!(
+                    "paradox: commit stopped, because private notes cannot be left out here: {error:#}\nTo commit everything as it is: git commit --no-verify"
+                );
+                std::process::exit(1);
+            }
             eprintln!("paradox loop: {error:#}");
             return;
         }
@@ -100,6 +107,20 @@ fn capture(args: &[OsString], index: usize) {
             for note in store.not_kept(&options.files, &report)? {
                 eprintln!("paradox loop: {note}");
             }
+            let named = options.files.iter().all(|file| {
+                let repo = &store.repo;
+                !repo.root.join(&repo.prefix).join(file).is_dir()
+            });
+            if options.files.is_empty()
+                && let Some(note) = paradox_core::setup::notes_unguarded(&store.repo)
+            {
+                eprintln!("paradox loop: {note}");
+            }
+            if options.files.is_empty() || !named {
+                for gap in store.gaps(Some(&report.left))? {
+                    eprintln!("paradox loop: {gap}");
+                }
+            }
         }
         if options.gc {
             store.purge()?;
@@ -147,17 +168,18 @@ fn capture(args: &[OsString], index: usize) {
   timeline                    Choose a recently changed file and list its versions\n  \
   compare <file> [a] [b]      Show the differences between two versions\n  \
   rewind <file> <version>     Put one file back; the version `undo` takes that back\n  \
-  rewind --at HH:MM [--yes]   Put all tracked files back to a time; asks first\n  \
+  rewind --at HH:MM [--yes]   Put all tracked files back to a time, newer ones are deleted; asks first\n  \
   pin <id>, unpin <id>        Keep a version forever, or no longer\n  \
   track <path...>, untrack    Also save files that Git does not track\n\n  \
   commit [file...]            Commit all changes, new files too, without private notes\n  \
   ui [--no-open]              Open the page in your browser\n\n\
 A version is a number from `loops`, a time ago (10m, 2h), a message, HEAD or working.\n\
-A private note is a first line such as `//> fix login`. It names the version, and `paradox commit` leaves it out.\n\n\
+A private note is a first line such as `//> fix login`. It names the version, and `paradox commit` leaves it out.\n\
+A note anywhere else in the file is committed.\n\n\
 For other editors and AI tools:\n  \
   init --print-editor-config neovim|jetbrains|sublime\n  \
   init --print-agent-rule [--guide-path path]\n\n\
-Everything else goes to Git unchanged, also --version and `init --help`.\n\
+Everything else goes to Git unchanged, also --version. The help of `init` and `commit` is Git's own.\n\
 `paradox git <args>` always means plain Git. Do not alias git to paradox."
 )]
 struct Help {}
