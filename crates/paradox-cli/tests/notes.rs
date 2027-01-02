@@ -381,7 +381,7 @@ fn the_way_to_take_a_note_back_works_from_a_folder() {
         fs::write(root.join(name), "//> SECRET\nx\n").unwrap();
     }
     git(root, &["add", "-A"]);
-    for program in ["git", env!("CARGO_BIN_EXE_paradox")] {
+    for (program, kept) in [("git", "x\n"), (env!("CARGO_BIN_EXE_paradox"), "y\n")] {
         let sub = root.join("sub");
         let output = run(&sub, program, &["commit", "--allow-empty", "-qm", "next"]);
         let text = said(&output);
@@ -390,7 +390,7 @@ fn the_way_to_take_a_note_back_works_from_a_folder() {
             .find(|line| line.contains("--amend --no-edit"))
             .unwrap_or_else(|| panic!("{text}"));
         for name in ["sub/a.py", "sub/sub/a.py", "-d.py"] {
-            fs::write(root.join(name), "x\n").unwrap();
+            fs::write(root.join(name), kept).unwrap();
         }
         let args: Vec<_> = line
             .split_whitespace()
@@ -401,7 +401,7 @@ fn the_way_to_take_a_note_back_works_from_a_folder() {
         assert!(output.status.success(), "{args:?} {}", said(&output));
         assert_eq!(said(&output), "");
         for name in ["sub/a.py", "sub/sub/a.py", "-d.py"] {
-            assert_eq!(git(root, &["show", &format!("HEAD:{name}")]), "x\n");
+            assert_eq!(git(root, &["show", &format!("HEAD:{name}")]), kept);
             fs::write(root.join(name), "//> SECRET\ny\n").unwrap();
         }
         git(root, &["add", "-A"]);
