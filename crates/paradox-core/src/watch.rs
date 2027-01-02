@@ -146,12 +146,23 @@ pub fn status(repo: &Repo) -> Result<Option<Status>> {
     }
 }
 
-pub fn stop(repo: &Repo) -> Result<bool> {
+/// Ask it to stop and give it a moment to finish what it saves. None when
+/// nothing runs, else whether it has stopped.
+pub fn stop(repo: &Repo, patience: Duration) -> Result<Option<bool>> {
     let Some(state) = status(repo)? else {
-        return Ok(false);
+        return Ok(None);
     };
     atomic_write(&stop_path(repo), state.session.as_bytes())?;
-    Ok(true)
+    let started = Instant::now();
+    loop {
+        if status(repo)?.is_none_or(|now| now.session != state.session) {
+            return Ok(Some(true));
+        }
+        if started.elapsed() >= patience {
+            return Ok(Some(false));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 pub fn session_token() -> Result<String> {
@@ -1067,7 +1078,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     log_at(
                         &repo.store,
                         &format!(
-                            "watch bulk operation: {} files; recording bulk change loops",
+                            "watch bulk operation: {} files; saving them as one big change",
                             pending.len()
                         ),
                     );
@@ -1461,7 +1472,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
     drop(lock);
     let _ = writeln!(
         std::io::stdout(),
-        "Paradox watch stopped; {} loops created",
+        "Paradox watch stopped; {} versions saved",
         state.loops_created
     );
     let _ = std::io::stdout().flush();

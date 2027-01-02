@@ -141,7 +141,7 @@ pub fn resolve_conflict(repo: Repo, request: ResolveRequest) -> Result<Value> {
     let mut store = LoopStore::open(repo.clone())?;
     ensure!(
         !store.denied(&request.path),
-        "conflict path cannot be protected by safety loops; resolve it with native Git in the terminal"
+        "conflict path cannot be protected by safety copies; resolve it with native Git in the terminal"
     );
     let protectable = current.working.len() as u64 <= store.config.size_limit_bytes
         && !current.working.iter().take(8192).any(|b| *b == 0);

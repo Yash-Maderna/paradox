@@ -286,7 +286,8 @@ first. A hooks folder that Git tracks or that lies outside the project is shared
 with others, so init leaves it alone and says so. Shared Git hooks have repository-wide ownership; editor/AI config belongs
 to each worktree. Uninstall removes only matching owned entries and restores
 original hooks after their last initialized worktree uninstalls. Edited managed
-hooks are retained with a message. Loop history is retained after uninstall.
+hooks are retained with a message. Saved versions stay after uninstall. A settings
+file and its folder go too if init made them and nothing else is in them.
 
 Commit auto-stages everything, or only the supplied paths. Git prepares the commit
 normally; Paradox then strips valid message lines from the staged bytes while

@@ -223,7 +223,7 @@ pub fn versions(repo: Repo, name: &str) -> Result<Value> {
             Ok((working.deleted, blake3::hash(&bytes).to_hex().to_string()))
         })
         .ok();
-    let loops = store.loops(&path)?;
+    let loops = store.listed(&path)?;
     let total = loops.len();
     let rows: Vec<_> = loops
         .into_iter()

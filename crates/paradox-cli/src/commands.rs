@@ -8,7 +8,7 @@ use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
-#[command(about = "List the saved versions (loops) of a file")]
+#[command(about = "List the saved versions of a file")]
 struct FileArgs {
     /// The file
     file: PathBuf,
@@ -17,7 +17,7 @@ struct FileArgs {
 #[derive(Parser)]
 #[command(
     name = "paradox timeline",
-    about = "Choose a recent or uncommitted file and view its loops"
+    about = "Choose a recent or uncommitted file and list its saved versions"
 )]
 struct TimelineArgs {}
 
@@ -31,7 +31,7 @@ impl std::fmt::Display for FileChoice {
 }
 
 #[derive(Parser)]
-#[command(about = "Compare working, HEAD or per-file loop versions")]
+#[command(about = "Compare saved versions, the last commit (HEAD) and the file as it is (working)")]
 struct CompareArgs {
     /// The file
     file: PathBuf,
@@ -209,7 +209,7 @@ fn print_loops(store: LoopStore, path: &str, globals: &[OsString], file: &Path) 
             text.to_owned()
         }
     };
-    let records = store.loops(path)?;
+    let records = store.listed(path)?;
     let ago: Vec<_> = records.iter().map(|row| age(row.ts)).collect();
     let number = records
         .iter()
@@ -234,7 +234,10 @@ fn print_loops(store: LoopStore, path: &str, globals: &[OsString], file: &Path) 
     writeln!(text, "{}", paint("2", &heading))?;
     for (record, ago) in records.iter().zip(&ago) {
         let what = match record.message.as_str() {
-            "before rewind" if record.kind == "safety" => "before going back".into(),
+            "before rewind" if record.kind == "safety" => match store.went_back_to(record.id)? {
+                Some(version) => format!("before going back to {version}"),
+                None => "before going back".into(),
+            },
             message => printable(message),
         };
         write!(
@@ -327,7 +330,7 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
                 inquire::Select::new("Choose a file", paths.into_iter().map(FileChoice).collect())
                     .with_page_size(12)
                     .with_help_message(
-                        "Type to filter; arrows to move; Enter to view loops; Esc to cancel",
+                        "Type to filter; arrows to move; Enter to list its versions; Esc to cancel",
                     )
                     .prompt();
             let choice = match choice {
@@ -404,7 +407,7 @@ fn execute(args: &[OsString], index: usize) -> Result<()> {
             store.pin_loop(options.id, pinned)?;
             fallback(&mut store);
             println!(
-                "Loop {} {}",
+                "Version {} {}",
                 options.id,
                 if pinned { "pinned" } else { "unpinned" }
             );

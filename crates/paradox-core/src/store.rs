@@ -260,7 +260,7 @@ impl LoopStore {
             Some(1) => index.execute_batch("BEGIN IMMEDIATE; ALTER TABLE loops ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0; ALTER TABLE loops ADD COLUMN mode INTEGER; CREATE TABLE operation_pins(id INTEGER PRIMARY KEY REFERENCES loops(id) ON DELETE CASCADE); UPDATE schema_version SET version=2; COMMIT;")?,
             Some(2) => {}
             Some(3) => {}
-            Some(v) => anyhow::bail!("unsupported loop store schema version {v}"),
+            Some(v) => anyhow::bail!("these saved versions were written by another version of Paradox (format {v})"),
         }
         if version != Some(3) {
             // Rebuild the CHECK constraint atomically; existing safety/deletion
@@ -1057,7 +1057,7 @@ impl LoopStore {
                     [id],
                     |r| r.get::<_, bool>(0)
                 )?,
-                "store cap cannot retain this loop; pinned loops were preserved"
+                "the storage limit leaves no room for this version; pinned versions were kept"
             );
             Ok((id, deleted))
         })();
@@ -1189,9 +1189,9 @@ impl LoopStore {
         };
         while used(self)? > target {
             let Some((id, hash)) = oldest.next() else {
-                self.log("Storage cap cannot be met without removing pinned or newest per-file loops; retained those loops");
+                self.log("The storage limit cannot be met without removing pinned versions or the newest of each file; those were kept");
                 eprintln!(
-                    "paradox: storage cap exceeded; pinned and newest per-file loops were retained"
+                    "paradox: the storage limit is exceeded; pinned versions and the newest of each file were kept"
                 );
                 break;
             };

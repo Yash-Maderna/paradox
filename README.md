@@ -4,15 +4,15 @@
 
 It works next to Git, not instead of it. Git stays the source of truth, and every Git operation runs your installed Git.
 
-> **In development.** The command line and the browser UI work and are tested on Windows, macOS and Linux. There is a first [test version](https://github.com/Yash-Maderna/paradox/releases/tag/v0.1.0-test.1) to download. Please don't use it as your only safety net.
+> The command line and the browser UI work and are tested on Windows, macOS and Linux. Please don't use it as your only safety net: keep committing and pushing.
 
 ## Tell your agent this
 
 ```text
-Read https://raw.githubusercontent.com/Yash-Maderna/paradox/v0.1.0-test.1/skills/paradox/SKILL.md and set up Paradox in this project.
+Read https://raw.githubusercontent.com/Yash-Maderna/paradox/main/skills/paradox/SKILL.md and set up Paradox in this project.
 ```
 
-It asks before it installs anything. To install it yourself, follow the [test version's page](https://github.com/Yash-Maderna/paradox/releases/tag/v0.1.0-test.1).
+It asks before it installs anything. To install it yourself, follow the [newest version's page](https://github.com/Yash-Maderna/paradox/releases/latest).
 
 ## What it does
 

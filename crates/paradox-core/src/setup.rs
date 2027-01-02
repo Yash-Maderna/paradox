@@ -285,6 +285,9 @@ struct Edit {
     /// list itself. Uninstalling takes away only what it made, and only if empty.
     #[serde(default)]
     existed: Option<usize>,
+    /// The folder of the file was not there before us.
+    #[serde(default)]
+    made_folder: bool,
 }
 #[derive(Serialize, Deserialize)]
 struct Hook {
@@ -318,7 +321,7 @@ fn write_manifest(store: &LoopStore, path: &Path, manifest: &Manifest) -> Result
         new <= old
             || store.bytes()?.saturating_sub(old).saturating_add(new)
                 <= store.config.store_cap_bytes,
-        "store cap leaves no room for setup metadata; unpin and run loop --gc, or raise the cap"
+        "the storage limit leaves no room for the setup; unpin versions and run `paradox loop --gc`, or raise the limit"
     );
     atomic_write(path, &bytes)
 }
@@ -473,6 +476,7 @@ fn additions() -> [Edit; 3] {
             key: "commands".into(),
             value: json!({"match":"^[^$`\"]*$", "cmd":"paradox loop \"${file}\"", "isAsync":true}),
             existed: None,
+            made_folder: false,
         },
         Edit {
             file: ".vscode/extensions.json".into(),
@@ -480,6 +484,7 @@ fn additions() -> [Edit; 3] {
             key: "recommendations".into(),
             value: json!("emeraldwalk.runonsave"),
             existed: None,
+            made_folder: false,
         },
         Edit {
             file: ".claude/settings.json".into(),
@@ -487,6 +492,7 @@ fn additions() -> [Edit; 3] {
             key: "PostToolUse".into(),
             value: json!({"matcher":"Edit|Write|MultiEdit", "hooks":[{"type":"command", "command":"paradox loop --hook claude"}]}),
             existed: None,
+            made_folder: false,
         },
     ]
 }
@@ -717,6 +723,7 @@ pub fn install(repo: Repo, exe: &Path) -> Result<()> {
         }
         let mut edit = edit;
         edit.existed = Some(existed);
+        edit.made_folder = !path.parent().is_some_and(Path::exists);
         manifest.edits.push(edit);
         save_manifest(&store, &manifest)?;
         edit_config(repo, manifest.edits.last().context("missing edit")?, false)?;
@@ -728,6 +735,11 @@ pub fn install(repo: Repo, exe: &Path) -> Result<()> {
         atomic_write(&path, &serde_json::to_vec_pretty(&manifest)?)?;
     }
     Ok(())
+}
+
+/// Whether `paradox init` was run here and not taken back.
+pub fn installed(repo: &Repo) -> bool {
+    manifest_path(repo).exists() || repo.store.join("setup-hooks.json").exists()
 }
 
 /// Worktrees that still exist; a deleted one can no longer own a hook.
@@ -801,8 +813,15 @@ pub fn uninstall(repo: Repo) -> Result<bool> {
     write_manifest(&store, &hook_manifest_path, &hook_manifest)?;
     // Settings last: a broken file must not keep the hooks in place.
     let mut manifest = load_manifest(repo)?;
+    let mut folders = Vec::new();
     manifest.edits.retain(|edit| {
+        let path = repo.root.join(&edit.file);
         edit_config(repo, edit, true)
+            .inspect(|changed| {
+                if *changed && edit.made_folder && !path.exists() {
+                    folders.extend(path.parent().map(Path::to_path_buf));
+                }
+            })
             .inspect_err(|error| {
                 complete = false;
                 eprintln!("paradox init: {} was left as it is: {error:#}", edit.file);
@@ -810,6 +829,10 @@ pub fn uninstall(repo: Repo) -> Result<bool> {
             .is_err()
     });
     save_manifest(&store, &manifest)?;
+    for folder in folders {
+        // Takes away only an empty folder; anything in it keeps it there.
+        let _ = fs::remove_dir(folder);
+    }
     Ok(complete)
 }
 

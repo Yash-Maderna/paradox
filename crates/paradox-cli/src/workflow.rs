@@ -218,7 +218,7 @@ pub fn init(args: &[OsString], index: usize) -> Result<i32> {
     if uninstall {
         let watched = paradox_core::watch::status(&repo).is_ok_and(|state| state.is_some());
         if !paradox_core::setup::uninstall(repo)? {
-            println!("Paradox was only partly removed; see the notes above. Loops retained.");
+            println!("Paradox was only partly removed; see the notes above. Saved versions stay.");
             return Ok(1);
         }
         println!(

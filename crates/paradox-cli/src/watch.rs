@@ -161,7 +161,7 @@ pub fn run(args: &[OsString], index: usize) -> Result<i32> {
                 state.root.display()
             ),
             Some(state) => println!(
-                "running pid={} uptime_seconds={} loops_created={}{}{}",
+                "running pid={} uptime_seconds={} versions_saved={}{}{}",
                 state.pid,
                 paradox_core::store::now()?
                     .saturating_sub(state.started_ms)
@@ -173,7 +173,14 @@ pub fn run(args: &[OsString], index: usize) -> Result<i32> {
             ),
             None => {
                 println!("not running");
-                eprintln!("To start it: paradox watch --background");
+                eprintln!(
+                    "{}",
+                    if paradox_core::setup::installed(&repo) {
+                        "To start it: paradox watch --background"
+                    } else {
+                        "Paradox is not set up in this project. To set it up: paradox init"
+                    }
+                );
             }
         }
         return Ok(0);
@@ -181,10 +188,10 @@ pub fn run(args: &[OsString], index: usize) -> Result<i32> {
     if options.stop {
         println!(
             "{}",
-            if paradox_core::watch::stop(&repo)? {
-                "Paradox watch stop requested"
-            } else {
-                "Paradox watch is not running"
+            match paradox_core::watch::stop(&repo, std::time::Duration::from_secs(10))? {
+                None => "Paradox watch is not running",
+                Some(true) => "Paradox watch stopped",
+                Some(false) => "Paradox watch is stopping; it first finishes what it is saving",
             }
         );
         return Ok(0);

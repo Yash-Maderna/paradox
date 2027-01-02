@@ -448,3 +448,74 @@ fn the_way_back_in_the_list_can_be_typed_as_it_stands() {
     // Nothing to go back to, nothing said about it.
     assert!(!success(path, &["loops", "b.ts"]).contains("Go back"));
 }
+
+#[test]
+fn the_first_version_is_compared_with_the_commit_it_was_made_on() {
+    let root = fixture();
+    let path = root.path();
+    fs::write(path.join("a.ts"), "one\ntwo\nthree\n").unwrap();
+    git(path, &["commit", "-qam", "three lines"]);
+    save(path, b"one\nTWO\nthree\n");
+    save(path, b"one\nTWO\nthree\nfour\n");
+    let list = success(path, &["loops", "a.ts"]);
+    let what = |number: usize| {
+        let row = list.lines().nth(1 + number).unwrap();
+        row.split_whitespace().skip(5).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!((what(1), what(2)), ("+1 -0".into(), "+1 -1".into()), "{list}");
+    // A file that no commit has is new as a whole.
+    fs::write(path.join("new.ts"), "a\nb\n").unwrap();
+    git(path, &["add", "new.ts"]);
+    success(path, &["loop", "new.ts"]);
+    assert!(success(path, &["loops", "new.ts"]).contains("+2 -0"));
+    // Its own note still names it.
+    fs::write(path.join("note.ts"), "//> my note\na\n").unwrap();
+    git(path, &["add", "note.ts"]);
+    success(path, &["loop", "note.ts"]);
+    assert!(success(path, &["loops", "note.ts"]).contains("my note"));
+}
+
+#[test]
+fn going_back_says_to_which_version() {
+    let root = fixture();
+    let path = root.path();
+    let first = save(path, b"first\n");
+    save(path, b"second\n");
+    success(path, &["rewind", "a.ts", &first.to_string()]);
+    success(path, &["rewind", "a.ts", "undo"]);
+    success(path, &["rewind", "a.ts", "HEAD"]);
+    let list = success(path, &["loops", "a.ts"]);
+    let rows: Vec<_> = list
+        .lines()
+        .filter_map(|line| line.split_once("before going back to "))
+        .map(|(_, rest)| rest)
+        .collect();
+    assert_eq!(rows.len(), 3, "{list}");
+    assert_eq!(rows[0], "a committed version", "{list}");
+    assert_eq!(rows[2], format!("version {first}"), "{list}");
+    assert!(rows[1].starts_with("version ") && rows[1] != rows[2], "{list}");
+}
+
+#[test]
+fn what_people_read_speaks_of_versions() {
+    let root = fixture();
+    let path = root.path();
+    let stats = success(path, &["loop", "--stats"]);
+    assert!(stats.starts_with("Saved versions: 0, using "), "{stats}");
+    assert!(!stats.contains("oldest"), "{stats}");
+    let first = save(path, b"first\n");
+    let stats = success(path, &["loop", "--stats"]);
+    assert!(
+        stats.starts_with("Saved versions: 1, using ") && stats.contains(", the oldest from 20"),
+        "{stats}"
+    );
+    let number = first.to_string();
+    assert_eq!(
+        success(path, &["pin", &number]).trim(),
+        format!("Version {first} pinned")
+    );
+    let compared = success(path, &["compare", "a.ts", &number, "HEAD"]);
+    assert!(compared.contains(&format!("(version {first})")), "{compared}");
+    let help = success(path, &["--help"]);
+    assert!(!help.contains("A loop is"), "{help}");
+}

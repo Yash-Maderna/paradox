@@ -363,3 +363,76 @@ fn saving_a_named_file_says_so_when_there_is_no_copy() {
     let output = px(root, &["loop", "new.ts"]);
     assert!(output.stderr.is_empty(), "{output:?}");
 }
+
+/// What Claude Code does after an edit: it runs the command that stands in the
+/// settings file in a shell and hands it a message about the edit.
+#[test]
+fn the_entry_for_claude_code_saves_each_edit_as_it_stands_there() {
+    let root = fixture();
+    let root = root.path();
+    fs::create_dir(root.join("my folder")).unwrap();
+    for file in ["a.ts", "my folder/b.ts"] {
+        fs::write(root.join(file), "base\n").unwrap();
+    }
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    ok(px(root, &["init"]));
+    let settings: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(".claude/settings.json")).unwrap()).unwrap();
+    let entry = &settings["hooks"]["PostToolUse"][0];
+    let tools: Vec<_> = entry["matcher"].as_str().unwrap().split('|').collect();
+    assert_eq!(tools, ["Edit", "Write", "MultiEdit"]);
+    let call = entry["hooks"][0]["command"].as_str().unwrap();
+    let program = Path::new(env!("CARGO_BIN_EXE_paradox")).parent().unwrap();
+    let mut path = vec![program.to_path_buf()];
+    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let path = std::env::join_paths(path).unwrap();
+    // On Windows Claude Code runs its hooks in the shell that comes with Git.
+    let shell = if cfg!(windows) {
+        r"C:\Program Files\Git\bin\bash.exe"
+    } else {
+        "sh"
+    };
+    for (number, (tool, file)) in [
+        ("Edit", "a.ts"),
+        ("Write", "my folder/b.ts"),
+        ("MultiEdit", "a.ts"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let full = root.join(file);
+        let text = format!("{tool} {number}\n");
+        fs::write(&full, &text).unwrap();
+        let input = match tool {
+            "Write" => serde_json::json!({"file_path": full, "content": text}),
+            "Edit" => serde_json::json!({"file_path": full, "old_string": "base", "new_string": text, "replace_all": false}),
+            _ => serde_json::json!({"file_path": full, "edits": [{"old_string": "x", "new_string": text}]}),
+        };
+        let message = serde_json::json!({
+            "session_id": "00000000-0000-0000-0000-000000000000", "transcript_path": root.join("none.jsonl"),
+            "cwd": root, "permission_mode": "default", "hook_event_name": "PostToolUse", "tool_name": tool,
+            "tool_input": input, "tool_response": {"filePath": full, "success": true}, "tool_use_id": "toolu_0"
+        });
+        let mut child = command(root, shell)
+            .args(["-c", call])
+            .env("PATH", &path)
+            .env("CLAUDE_PROJECT_DIR", root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(message.to_string().as_bytes())
+            .unwrap();
+        // Claude Code would take words on the output for an answer to it.
+        assert_eq!(ok(child.wait_with_output().unwrap()), "");
+        let store = store(root);
+        let newest = &store.loops(file).unwrap()[0];
+        assert_eq!(store.blobs.get(&newest.blob_hash).unwrap(), text.as_bytes());
+    }
+}

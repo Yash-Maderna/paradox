@@ -23,7 +23,7 @@ fn a_session_that_is_starting_or_stopping_is_not_an_error() {
     let lock = fs::File::create(repo.store.join("watch.lock")).unwrap();
     lock.try_lock_exclusive().unwrap();
     assert!(watch::status(&repo).unwrap().is_none());
-    assert!(!watch::stop(&repo).unwrap());
+    assert!(watch::stop(&repo, std::time::Duration::ZERO).unwrap().is_none());
     // Damaged status files are still reported.
     fs::write(repo.store.join("watch.json"), "damaged").unwrap();
     assert!(watch::status(&repo).is_err());

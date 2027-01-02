@@ -88,7 +88,7 @@ fn staged(store: &LoopStore, path: &str) -> Result<Snapshot> {
     let size = store.repo.git(&["cat-file", "-s", oid])?;
     ensure!(
         std::str::from_utf8(&size.stdout)?.trim().parse::<u64>()? <= store.config.size_limit_bytes,
-        "staged file exceeds configured loop size limit"
+        "staged file is larger than the limit for saved files"
     );
     let output = crate::git::output_bounded(
         store.repo.command(&["cat-file", "blob", oid]),
@@ -136,7 +136,7 @@ fn working(store: &LoopStore, path: &str) -> Result<Snapshot> {
         .context("working path is not a regular file")?;
     ensure!(
         before.len() <= store.config.size_limit_bytes,
-        "working file exceeds configured loop size limit"
+        "working file is larger than the limit for saved files"
     );
     let state = stamp(&before)?;
     let mut bytes = Vec::new();

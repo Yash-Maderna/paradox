@@ -184,7 +184,7 @@ fn create_new(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<()> {
     Ok(())
 }
 
-const CHANGED: &str = "file changed after its safety loop; rewind stopped";
+const CHANGED: &str = "file changed after its safety copy; rewind stopped";
 
 /// Put a file of the project back, unless somebody saved it in the meantime.
 /// `expected` is what it must hold now, `None` when it must not exist.

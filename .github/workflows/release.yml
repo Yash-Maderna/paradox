@@ -127,5 +127,10 @@ jobs:
         with: { name: all-downloads, path: files }
       - name: The scripts and the skill fetch this version
         run: |
-          for file in files/install.sh files/install.ps1 skills/paradox/SKILL.md; do grep -q "releases/download/$GITHUB_REF_NAME" "$file"; done
-      - run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease --title "Paradox $GITHUB_REF_NAME" --notes-file "docs/releases/$GITHUB_REF_NAME.md"
+          case "$GITHUB_REF_NAME" in
+            *-*) from="download/$GITHUB_REF_NAME"; kind=--prerelease ;;
+            *) from=latest/download; kind=--latest ;;
+          esac
+          for file in files/install.sh files/install.ps1 skills/paradox/SKILL.md; do grep -q "releases/$from" "$file"; done
+          echo "kind=$kind" >> "$GITHUB_ENV"
+      - run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft "$kind" --title "Paradox $GITHUB_REF_NAME" --notes-file "docs/releases/$GITHUB_REF_NAME.md"

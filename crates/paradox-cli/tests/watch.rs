@@ -255,7 +255,7 @@ fn native_saves_rename_sed_debounce_and_exclusions() {
     fs::write(root.join(".git/paradox/ignored-probe"), "metadata\n").unwrap();
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(count(root), 4);
-    assert!(px(root, &["watch", "--status"]).contains("loops_created=4"));
+    assert!(px(root, &["watch", "--status"]).contains("versions_saved=4"));
     assert!(
         store(root)
             .loops("src/0.ts")
@@ -1396,7 +1396,49 @@ fn a_bulk_change_whose_last_files_are_edited_again_comes_to_an_end() {
     wait_for(|| (45..55).all(|number| has_copy(root, &format!("src/{number}.ts"), b"two\n")));
     wait_in(root, 20, || {
         let status = px(root, &["watch", "--status"]);
-        status.contains(&format!("loops_created={}", count(root)))
+        status.contains(&format!("versions_saved={}", count(root)))
     });
     watch.stop();
+}
+
+#[test]
+fn stopping_and_taking_out_say_what_is_true() {
+    let temp = fixture(1);
+    let root = temp.path();
+    let run = |args: &[&str]| {
+        let output = command(root, env!("CARGO_BIN_EXE_paradox"))
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}");
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    run(&["init"]);
+    assert!(run(&["watch", "--status"]).1.contains("To start it"));
+    for _ in 0..3 {
+        run(&["watch", "--background"]);
+        // It has stopped when the command says so, not some time later.
+        assert_eq!(run(&["watch", "--stop"]).0.trim(), "Paradox watch stopped");
+        assert_eq!(run(&["watch", "--status"]).0.trim(), "not running");
+    }
+    run(&["watch", "--background"]);
+    run(&["watch", "--stop"]);
+    let said = run(&["init", "--uninstall"]).0;
+    assert!(!said.contains("still runs"), "{said}");
+    let (state, hint) = run(&["watch", "--status"]);
+    assert_eq!(state.trim(), "not running");
+    assert!(
+        hint.contains("not set up in this project") && !hint.contains("To start it"),
+        "{hint}"
+    );
+    // A watcher that nobody stopped is still named.
+    run(&["init"]);
+    run(&["watch", "--background"]);
+    let said = run(&["init", "--uninstall"]).0;
+    run(&["watch", "--stop"]);
+    assert!(said.contains("still runs"), "{said}");
 }

@@ -266,7 +266,7 @@ fn snapshot(git: &mut Git, path: &str, source: &str) -> Result<(Vec<u8>, bool, O
         if present {
             ensure!(
                 metadata.is_some(),
-                "linked files cannot be protected by a regular-file safety loop"
+                "linked files cannot be protected by a safety copy"
             );
         }
         return Ok((
@@ -574,10 +574,10 @@ pub fn preview(repo: Repo, action: Action) -> Result<Plan> {
                     } else {
                         match snapshot(&mut git, path, source) {
                             Ok((bytes, _, _)) if bytes.len() as u64 > config.size_limit_bytes => {
-                                Some("file exceeds configured loop size limit".into())
+                                Some("file is larger than the limit for saved files".into())
                             }
                             Ok((bytes, _, _)) if bytes.iter().take(8192).any(|b| *b == 0) => {
-                                Some("binary content is not protected by text safety loops".into())
+                                Some("binary content is not protected by safety copies".into())
                             }
                             Ok(_) => None,
                             Err(error) => Some(error.to_string()),

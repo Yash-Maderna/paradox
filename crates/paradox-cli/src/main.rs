@@ -11,7 +11,7 @@ mod watch;
 mod workflow;
 
 #[derive(Parser)]
-#[command(name = "paradox loop", about = "Save loops of tracked files and exit")]
+#[command(name = "paradox loop", about = "Save the tracked files that changed, and exit")]
 struct LoopArgs {
     /// Files or folders; the whole project when left out
     files: Vec<std::path::PathBuf>,
@@ -135,11 +135,12 @@ fn capture(args: &[OsString], index: usize) {
                     .index
                     .query_row("SELECT MIN(ts) FROM loops", [], |r| r.get(0))?;
             println!(
-                "loops={count} bytes={} oldest_ms={}",
-                store.bytes()?,
-                oldest
-                    .map(|t| t.to_string())
-                    .unwrap_or_else(|| "none".into())
+                "Saved versions: {count}, using {} KB{}",
+                store.bytes()?.div_ceil(1024),
+                oldest.map_or_else(String::new, |time| format!(
+                    ", the oldest from {}",
+                    paradox_core::history::absolute_time(time)
+                ))
             );
         }
         Ok(())
@@ -158,7 +159,7 @@ fn capture(args: &[OsString], index: usize) {
     name = "paradox",
     disable_version_flag = true,
     about = concat!("Undo for the time between commits, next to Git. Version ", env!("CARGO_PKG_VERSION")),
-    after_help = "A loop is one saved version of a file. They stay on this computer, inside .git.\n\n\
+    after_help = "The saved versions of your files stay on this computer, inside .git.\n\n\
   init                        Set up saving for VS Code, Cursor and Claude Code, and Git hooks\n  \
   init --uninstall            Take that out again; saved versions stay\n  \
   watch --background          Save changes while you work, from any program\n  \

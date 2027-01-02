@@ -39,7 +39,7 @@ impl Version {
             source: Source::Loop(record.blob_hash),
             id: Some(record.id),
             ts: record.ts,
-            label: format!("loop {}", record.id),
+            label: format!("version {}", record.id),
             deleted: record.deleted,
             mode: record.mode,
         }
@@ -115,13 +115,13 @@ pub fn clock_time(value: &str) -> Result<i64> {
     let mut target = Local
         .from_local_datetime(&date.and_time(time))
         .single()
-        .context("ambiguous or nonexistent local time; choose a loop ID instead")?;
+        .context("ambiguous or nonexistent local time; choose a version number instead")?;
     if target > current {
         date = date.pred_opt().context("date out of range")?;
         target = Local
             .from_local_datetime(&date.and_time(time))
             .single()
-            .context("ambiguous or nonexistent local time; choose a loop ID instead")?;
+            .context("ambiguous or nonexistent local time; choose a version number instead")?;
     }
     Ok(target.timestamp_millis())
 }
@@ -513,6 +513,54 @@ impl LoopStore {
         )
     }
 
+    /// The versions as a person reads them. The first one was named without
+    /// anything to compare it with, so it is compared with the commit it was
+    /// made on. Nothing in the store changes, and a failure keeps the old name.
+    pub fn listed(&self, path: &str) -> Result<Vec<Loop>> {
+        let mut records = self.loops(path)?;
+        if let Some(first) = records.last_mut()
+            && let Ok(Some(better)) = self.first_label(path, first)
+        {
+            first.message = better;
+        }
+        Ok(records)
+    }
+
+    fn first_label(&self, path: &str, record: &Loop) -> Result<Option<String>> {
+        if record.deleted || !record.auto_label || !record.message.starts_with('+') {
+            return Ok(None);
+        }
+        let name = Path::new(path);
+        let bytes = self.blobs.get(&record.blob_hash)?;
+        if crate::message::label(name, &bytes, b"") != (record.message.clone(), true) {
+            return Ok(None);
+        }
+        let commit = self.git_version(path, &record.head_sha, record.ts, "")?;
+        if commit.deleted {
+            return Ok(None);
+        }
+        let (label, automatic) =
+            crate::message::label(name, &bytes, &self.version_bytes(path, &commit)?);
+        Ok(automatic.then_some(label))
+    }
+
+    /// What was put in place right after the copy `id` was made.
+    pub fn went_back_to(&self, id: i64) -> Result<Option<String>> {
+        let restored: Option<String> = self
+            .index
+            .query_row(
+                "SELECT value FROM meta WHERE key=?1",
+                [format!("restored/{id}")],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(restored.map(|restored| match restored.as_str() {
+            "absent" => "a time without this file".into(),
+            git if git.starts_with("git ") => "a committed version".into(),
+            number => format!("version {number}"),
+        }))
+    }
+
     /// A safety copy holds what was there before going back. From that moment on
     /// the file held the version that was put back.
     fn after_rewind(&self, path: &str, record: Loop) -> Result<Version> {
@@ -615,7 +663,7 @@ impl LoopStore {
                 .context("nothing to undo: this file has not been rewound");
         }
         if !selector.is_empty() && selector.bytes().all(|byte| byte.is_ascii_digit()) {
-            let id = selector.parse::<i64>().context("loop ID is out of range")?;
+            let id = selector.parse::<i64>().context("the version number is out of range")?;
             return loops
                 .into_iter()
                 .find(|record| record.id == id)
@@ -727,7 +775,7 @@ impl LoopStore {
                 let size = std::str::from_utf8(&size.stdout)?.trim().parse::<u64>()?;
                 ensure!(
                     size <= self.config.size_limit_bytes,
-                    "Git version exceeds the loop size limit"
+                    "the committed version is larger than the limit for saved files"
                 );
                 // The form Git itself would check out: line endings and filters.
                 let output =
@@ -735,7 +783,7 @@ impl LoopStore {
                         .git(&["cat-file", "--filters", &format!("--path={path}"), oid])?;
                 ensure!(
                     output.stdout.len() as u64 <= self.config.size_limit_bytes,
-                    "Git version exceeds the loop size limit"
+                    "the committed version is larger than the limit for saved files"
                 );
                 Ok(output.stdout)
             }
@@ -1013,7 +1061,7 @@ impl LoopStore {
                 ensure!(
                     current.deleted == *previous_deleted
                         && blake3::hash(&current.bytes).to_hex().as_str() == previous_hash,
-                    "file changed after its safety loop; rewind stopped"
+                    "file changed after its safety copy; rewind stopped"
                 );
                 let hash = blake3::hash(&target).to_hex().to_string();
                 let same = current.deleted == plan.version.deleted && *previous_hash == hash;
@@ -1075,10 +1123,10 @@ impl LoopStore {
         self.index
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
         if result.is_err() {
-            self.log("rewind stopped; each changed file retains a before-rewind safety loop");
+            self.log("rewind stopped; each changed file retains a safety copy from before");
         }
         result.context(if started {
-            "rewind stopped; each completed file has a safety loop (use rewind <file> undo)"
+            "rewind stopped; each completed file has a safety copy (use rewind <file> undo)"
         } else {
             "nothing was changed"
         })

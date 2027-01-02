@@ -19,19 +19,22 @@ git rev-parse --git-path hooks
 
 - `paradox` is not found: go to **Install**.
 - The second command prints the folder of the Git hooks. There is no file `pre-commit`
-  in it, or it does not mention paradox: go to **Set up**.
+  in it, or it does not mention paradox: Paradox is not set up here. Look with
+  `git rev-parse --git-common-dir` whether that folder holds a folder `paradox`. If it
+  does, Paradox was here before and was probably taken out on purpose. Say so and ask
+  whether the user wants it back. In both cases go to **Set up** only after a yes.
 - The second command fails: this is not a Git project. Ask before creating one.
 - Both are fine: go to **Before you edit**.
 
 ## 2. Install
 
 Ask the user first: "May I install Paradox? It downloads one program from its
-GitHub releases, for your user only. It is a test version and not signed." Continue only after a yes.
+GitHub releases, for your user only. It is not signed." Continue only after a yes.
 
 macOS and Linux:
 
 ```sh
-curl -fsSL https://github.com/Yash-Maderna/paradox/releases/download/v0.1.0-test.1/install.sh -o paradox-install.sh
+curl -fsSL https://github.com/Yash-Maderna/paradox/releases/latest/download/install.sh -o paradox-install.sh
 sh paradox-install.sh
 rm paradox-install.sh
 ```
@@ -39,7 +42,7 @@ rm paradox-install.sh
 Windows PowerShell:
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing https://github.com/Yash-Maderna/paradox/releases/download/v0.1.0-test.1/install.ps1 -OutFile paradox-install.ps1
+Invoke-WebRequest -UseBasicParsing https://github.com/Yash-Maderna/paradox/releases/latest/download/install.ps1 -OutFile paradox-install.ps1
 powershell -ExecutionPolicy Bypass -File paradox-install.ps1
 Remove-Item paradox-install.ps1
 ```
@@ -47,28 +50,32 @@ Remove-Item paradox-install.ps1
 The script checks the download and prints where the program is. If a new terminal
 is needed before `paradox` is found, use the printed full path until then, and ask
 the user to run the line the script printed: editors and Claude Code call `paradox`
-by its name, and save nothing until they find it. If the script stops, show the user its message. Do not work around a failed check.
+by its name, and save nothing until they find it. Some terminals do not read the
+file named in that line. The program is normally `~/.local/bin/paradox`, on Windows
+`%LOCALAPPDATA%\Programs\Paradox\paradox.exe`. If the script stops, show the user its message. Do not work around a failed check.
 
 ## 3. Set up a project
 
-Tell the user what this does, then run it in the project folder:
+Ask the user first, unless they just asked for exactly this: "May I set up Paradox in
+this project? It adds two Git hooks and, in `.vscode` and `.claude`, entries that save
+a copy after each edit. Your own settings stay." After a yes, in the project folder:
 
 ```sh
 paradox init
 ```
 
-It adds two Git hooks and, in `.vscode` and `.claude`, entries that save a copy
-after each edit. It keeps existing settings. VS Code and Cursor also need the
-extension "Run on Save".
+VS Code and Cursor also need the extension "Run on Save". Setting files that are new
+show up in `git status`. Leave it to the user whether to commit them.
 
 Then check it: run `paradox loop` and `paradox loop --stats`. The second one prints
-`loops=` and the number of saved versions; 0 is normal while nothing has changed
-since the last commit. Tell the user only what you saw.
+how many versions are saved; 0 is normal while nothing has changed since the last
+commit. Tell the user only what you saw.
 
 ## 4. Before you edit
 
-Claude Code saves a copy after each of its edits once the project is set up. Every
-other tool needs the watcher, which saves each change whoever makes it:
+Once the project is set up, Claude Code saves a copy after each edit with its own edit
+tools. Changes by commands it runs in a terminal are not covered by that, and neither
+is any other tool. They need the watcher, which saves each change whoever makes it:
 
 ```sh
 paradox watch --status
@@ -98,6 +105,8 @@ paradox rewind src/cart.ts undo
 
 1. List the versions and find the right one. A version is a number from the list, a
    time such as `10m` or `2h`, or `HEAD` for the last commit. Prefer the number.
+   The top row is normally the file as it is now, so "before the last edit" is the
+   row below it. If that was the first edit since the last commit, it is `HEAD`.
 2. Compare it with `working` (the file as it is now) and tell the user in plain
    words what would change.
 3. Ask, unless the user already named this exact step or told you not to ask.
@@ -120,8 +129,12 @@ paradox watch --stop
 paradox init --uninstall
 ```
 
-The saved versions stay in the folder `paradox` inside the Git directory. To remove
-Paradox from the computer, delete the program where the install script put it.
+The saved versions stay in the folder `paradox` inside the Git directory. Pass on what
+the second command prints, above all that plain `git commit` now commits private notes.
+
+To remove Paradox from the computer as well, take it out of every project first, then
+delete the program `~/.local/bin/paradox` and the folder `~/.local/share/paradox` with
+its licences. On Windows both are in `%LOCALAPPDATA%\Programs\Paradox`.
 
 ## Rules
 

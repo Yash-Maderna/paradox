@@ -647,3 +647,28 @@ fn a_very_long_list_of_waiting_files_becomes_a_look_at_everything() {
     ok(px(root, &["loop", "first.txt"]));
     assert_eq!(store(root).loops("a.ts").unwrap().len(), 1);
 }
+
+#[test]
+fn only_empty_folders_that_paradox_made_go_when_it_is_taken_out() {
+    let root = started(&[]);
+    let root = root.path();
+    // Both are ours and stay empty: both go.
+    ok(px(root, &["init"]));
+    ok(px(root, &["init"]));
+    ok(px(root, &["init", "--uninstall"]));
+    assert!(!root.join(".claude").exists() && !root.join(".vscode").exists());
+    // One was there before and the other got a file of the person: both stay.
+    fs::create_dir(root.join(".claude")).unwrap();
+    ok(px(root, &["init"]));
+    fs::write(root.join(".vscode/mine.json"), "{}").unwrap();
+    ok(px(root, &["init", "--uninstall"]));
+    assert!(root.join(".claude").is_dir());
+    assert_eq!(fs::read(root.join(".vscode/mine.json")).unwrap(), b"{}");
+    // Ours, but taken away and made anew by the person, without our file.
+    fs::remove_dir(root.join(".claude")).unwrap();
+    ok(px(root, &["init"]));
+    fs::remove_dir_all(root.join(".claude")).unwrap();
+    fs::create_dir(root.join(".claude")).unwrap();
+    ok(px(root, &["init", "--uninstall"]));
+    assert!(root.join(".claude").is_dir());
+}
