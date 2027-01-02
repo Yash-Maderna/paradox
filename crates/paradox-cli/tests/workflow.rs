@@ -368,6 +368,7 @@ fn saving_a_named_file_says_so_when_there_is_no_copy() {
 /// settings file in a shell and hands it a message about the edit.
 #[test]
 fn the_entry_for_claude_code_saves_each_edit_as_it_stands_there() {
+    use paradox_core::blob::BlobStore;
     let root = fixture();
     let root = root.path();
     fs::create_dir(root.join("my folder")).unwrap();

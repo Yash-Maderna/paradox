@@ -16,7 +16,7 @@ It asks before it installs anything. To install it yourself, follow the [newest 
 
 ## What it does
 
-- **Remembers saves.** `paradox init` sets this up for Claude Code, and for VS Code and Cursor once their extension "Run on Save" is installed. With anything else, run `paradox watch --background` while you work: it keeps saves from any program. It stops after 30 minutes without changes, so start it again when you come back. It does not watch folders named `node_modules`, `target`, `dist`, `build`, `out` or `.next`. Versions stay on your computer, inside `.git`.
+- **Remembers saves.** `paradox init` sets this up for Claude Code, and for VS Code and Cursor once their extension "Run on Save" is installed. With anything else, or if Cursor does not offer that extension, run `paradox watch --background` while you work: it keeps saves from any program. It stops after 30 minutes without changes, so start it again when you come back. It does not watch folders named `node_modules`, `target`, `dist`, `build`, `out` or `.next`. Versions stay on your computer, inside `.git`.
 - **Keeps files that Git tracks.** A new file is kept from your first `git add`, or after `paradox track FILE`.
 - **Compares and goes back.** See what changed between two saves, and rewind one file or all of them to a point in time. A rewind can itself be undone.
 - **Stays out of the way.** Other commands, like `paradox status`, go straight to Git with the same arguments and exit code.

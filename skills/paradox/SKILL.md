@@ -67,7 +67,8 @@ a copy after each edit. Your own settings stay." After a yes, in the project fol
 paradox init
 ```
 
-VS Code and Cursor also need the extension "Run on Save". Setting files that are new
+VS Code and Cursor also need the extension "Run on Save" (`emeraldwalk.runonsave`). If
+the editor does not offer it, as can happen in Cursor, use the watcher below. Setting files that are new
 show up in `git status`. Leave it to the user whether to commit them.
 
 Then check it: run `paradox loop` and `paradox loop --stats`. The second one prints
