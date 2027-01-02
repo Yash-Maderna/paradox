@@ -36,7 +36,7 @@ To take it out of a project: `paradox watch --stop`, then `paradox init --uninst
 
 ## How fast it is
 
-Medians from the [last speed test](docs/milestones/M7.md), on GitHub's machines. The first row is one small file; many changed files at once take longer, above all on macOS.
+Medians from the [last speed test](docs/milestones/M7.md), on GitHub's machines. The first row is one small file; many changed files at once take longer. Since that test a save on macOS takes about 9 ms more, because it now also waits until the list of versions is on the drive.
 
 | | Linux | macOS | Windows |
 |---|---:|---:|---:|
