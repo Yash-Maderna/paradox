@@ -531,10 +531,7 @@ fn a_save_right_after_a_bulk_change_is_not_held_back() {
     wait_for(|| has_copy(root, "src/0.ts", b"three\n"));
     wait_for(|| has_copy(root, "src/59.ts", b"switched 59\n"));
     for text in ["one\n", "two\n"] {
-        assert!(
-            has_copy(root, "src/0.ts", text.as_bytes()),
-            "{text}"
-        );
+        assert!(has_copy(root, "src/0.ts", text.as_bytes()), "{text}");
     }
     watch.stop();
 }
