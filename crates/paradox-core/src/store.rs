@@ -576,27 +576,13 @@ impl LoopStore {
         Ok(changed)
     }
 
-    /// Classify only IDs proven to have been inserted by this watcher. Pins and
-    /// rows from editor/agent captures are never deleted by bulk coalescing.
-    pub(crate) fn classify_watch_bulk(
-        &mut self,
-        owned: &[(i64, String)],
-        collapse: bool,
-    ) -> Result<()> {
+    /// Label only IDs proven to have been inserted by this watcher. Nothing is
+    /// removed: each can be the only copy of what stood in the file.
+    pub(crate) fn label_watch_bulk(&mut self, owned: &[(i64, String)]) -> Result<()> {
         self.index.execute_batch("BEGIN IMMEDIATE")?;
         let result = (|| -> Result<()> {
-            let mut latest: HashMap<&str, i64> = HashMap::new();
             for (id, path) in owned {
-                if self.index.execute("UPDATE loops SET kind=CASE WHEN deleted=1 THEN 'deleted' ELSE 'scan' END,message='bulk change',auto_label=1 WHERE id=?1 AND worktree=?2 AND path=?3 AND pinned=0", params![id,self.repo.worktree,path])? != 0 {
-                    latest.entry(path).and_modify(|last| *last=(*last).max(*id)).or_insert(*id);
-                }
-            }
-            if collapse {
-                for (id, path) in owned {
-                    if latest.get(path.as_str()).is_some_and(|last| last != id) {
-                        self.index.execute("DELETE FROM loops WHERE id=?1 AND worktree=?2 AND path=?3 AND pinned=0", params![id,self.repo.worktree,path])?;
-                    }
-                }
+                self.index.execute("UPDATE loops SET kind=CASE WHEN deleted=1 THEN 'deleted' ELSE 'scan' END,message='bulk change',auto_label=1 WHERE id=?1 AND worktree=?2 AND path=?3 AND pinned=0", params![id,self.repo.worktree,path])?;
             }
             Ok(())
         })();
@@ -1420,16 +1406,19 @@ mod watch_bulk_tests {
             (old, "a.ts".into()),
             (latest, "a.ts".into()),
         ];
-        store.classify_watch_bulk(&owned, false).unwrap();
+        store.label_watch_bulk(&owned).unwrap();
         let promoted = store.loops("a.ts").unwrap();
         for id in [old, latest] {
             let row = promoted.iter().find(|row| row.id == id).unwrap();
             assert_eq!((&*row.kind, &*row.message), ("scan", "bulk change"));
         }
-        store.classify_watch_bulk(&owned, true).unwrap();
         let retained = store.loops("a.ts").unwrap();
-        assert_eq!(retained.len(), 3);
-        assert!(!retained.iter().any(|row| row.id == old));
+        assert_eq!(retained.len(), 4);
+        // The collector may take only what no version uses any more.
+        store
+            .index
+            .execute("DELETE FROM loops WHERE id=?1", [old])
+            .unwrap();
         let pin = retained.iter().find(|row| row.id == pinned).unwrap();
         assert!(pin.pinned);
         assert_eq!((&*pin.kind, &*pin.message), ("save", "pinned watcher"));

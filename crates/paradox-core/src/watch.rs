@@ -856,6 +856,10 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
     let mut late: HashSet<String> = HashSet::new();
     let mut burst_over = false;
     let mut burst_told = false;
+    // A burst grows as long as further files join it. A file that changes again
+    // and again, such as a log, must not make it look unfinished.
+    let mut burst_names: HashSet<String> = HashSet::new();
+    let mut burst_grew = Instant::now();
     // Smaller where saving is slow, so that nobody's own save waits long. But
     // every group costs extra time, so a very big change gets bigger ones.
     let mut group_size = 25;
@@ -906,7 +910,7 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                     .map(|(id, path, _)| (id, path))
                     .collect();
                 if let Err(error) = LoopStore::open(repo.clone())
-                    .and_then(|mut store| store.classify_watch_bulk(&promoted, false))
+                    .and_then(|mut store| store.label_watch_bulk(&promoted))
                 {
                     log_at(&repo.store, &format!("watch bulk promotion: {error:#}"));
                 }
@@ -1164,17 +1168,21 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                 let more = pending
                     .keys()
                     .any(|name| !late.contains(name) && !attempts.contains_key(name));
-                if together && (failed || !more) {
+                // Its last files can also have been saved as somebody's own work.
+                if bulk && (together && failed || !more) {
+                    // Only a label. Each of these versions stood in the file, and
+                    // a second burst can have come before this one was done.
                     if let Err(error) = LoopStore::open(repo.clone())
-                        .and_then(|mut store| store.classify_watch_bulk(&bulk_owned, true))
+                        .and_then(|mut store| store.label_watch_bulk(&bulk_owned))
                     {
-                        log_at(&repo.store, &format!("watch bulk collapse: {error:#}"));
+                        log_at(&repo.store, &format!("watch bulk label: {error:#}"));
                     }
                     bulk_owned.clear();
                     recent.clear();
                     late.clear();
                     burst_over = false;
                     burst_told = false;
+                    burst_names.clear();
                     burst_size = 0;
                     bulk = false;
                 }
@@ -1368,15 +1376,24 @@ pub fn run(repo: Repo, token: String) -> Result<()> {
                                 touched_at =
                                     Some((touched_at.map_or(clock, |(first, _)| first), clock));
                             }
-                            burst_over |= bulk
-                                && clock.saturating_duration_since(last_change)
+                            if bulk {
+                                if burst_names.is_empty() {
+                                    burst_names.extend(recent.keys().cloned());
+                                    burst_grew = last_change;
+                                }
+                                burst_over |= clock.saturating_duration_since(burst_grew)
                                     >= Duration::from_millis(500);
+                                if !burst_over && burst_names.insert(name.clone()) {
+                                    burst_grew = burst_grew.max(clock);
+                                }
+                            }
                             if burst_over && late.insert(name.clone()) {
                                 pending.remove(&name);
                             }
                             // As many as that are a burst again.
                             if late.len() > 50 {
-                                late.clear();
+                                burst_names = std::mem::take(&mut late);
+                                burst_grew = clock;
                                 burst_over = false;
                                 bulk_started = Some(clock);
                             }
