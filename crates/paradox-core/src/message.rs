@@ -1,4 +1,6 @@
+use anyhow::{Result, ensure};
 use similar::{ChangeTag, TextDiff};
+use std::collections::HashSet;
 use std::path::Path;
 
 /// Where the first line ends. In very old Mac files a carriage return alone
@@ -10,18 +12,46 @@ fn line_end(bytes: &[u8]) -> Option<usize> {
 
 const BOM: &[u8] = b"\xef\xbb\xbf";
 
+/// What has to stand before everything else in a script.
+fn script_start(line: &[u8]) -> bool {
+    line.starts_with(b"#!")
+        || line
+            .get(..5)
+            .is_some_and(|start| start.eq_ignore_ascii_case(b"<?php"))
+            && !line.windows(2).any(|pair| pair == b"?>")
+}
+
+fn without_ending(line: &[u8]) -> &[u8] {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    line.strip_suffix(b"\r").unwrap_or(line)
+}
+
+/// Where the line starts and ends that can hold the message.
+fn message_range(bytes: &[u8]) -> std::ops::Range<usize> {
+    let mut start = if bytes.starts_with(BOM) { BOM.len() } else { 0 };
+    loop {
+        let end = line_end(&bytes[start..]).map_or(bytes.len(), |i| start + i + 1);
+        if start == bytes.len() || !script_start(without_ending(&bytes[start..end])) {
+            return start..end;
+        }
+        start = end;
+    }
+}
+
 /// Return only the permitted message line. A normal file never reads line two.
 pub fn message_line(bytes: &[u8]) -> &[u8] {
-    let bytes = bytes.strip_prefix(BOM).unwrap_or(bytes);
-    let end = line_end(bytes).unwrap_or(bytes.len());
-    let first = bytes[..end].strip_suffix(b"\r").unwrap_or(&bytes[..end]);
-    if first.starts_with(b"#!") || first == b"<?php" {
-        let rest = bytes.get(end + 1..).unwrap_or_default();
-        let end = line_end(rest).unwrap_or(rest.len());
-        rest[..end].strip_suffix(b"\r").unwrap_or(&rest[..end])
-    } else {
-        first
-    }
+    without_ending(&bytes[message_range(bytes)])
+}
+
+/// Scala's build tool reads `//> using ...` as real instructions.
+fn scala(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| {
+            ["scala", "sc", "java"]
+                .iter()
+                .any(|kind| value.eq_ignore_ascii_case(kind))
+        })
 }
 
 /// A note must be a comment in its kind of file. Elsewhere the same characters
@@ -68,17 +98,11 @@ pub fn misplaced(path: &Path, bytes: &[u8]) -> Option<(&'static str, &'static st
         || right.contains(&used)
         || !said.first()?.is_ascii_whitespace()
         || said.trim_ascii().is_empty()
-        || used == "//>" && said.trim_ascii_start().starts_with(b"using ")
+        || used == "//>" && scala(path) && said.trim_ascii_start().starts_with(b"using ")
     {
         return None;
     }
-    let right = match right[0] {
-        "--" => "-->",
-        "/*>" => "/*> ... */",
-        "<!-->" => "<!--> ... -->",
-        other => other,
-    };
-    Some((used, right))
+    Some((used, right_form(path)?))
 }
 
 /// Shared grammar for capture and the staged-content stripper added in M4.
@@ -102,8 +126,7 @@ pub fn marker<'a>(path: &Path, bytes: &'a [u8]) -> Option<&'a str> {
             .find_map(|p| line.strip_prefix(p).map(|rest| (*p, rest)))?
     };
     let value = value.trim_start();
-    // Scala's build tool reads `//> using ...` as real instructions.
-    let directive = opening == "//>" && value.starts_with("using ");
+    let directive = opening == "//>" && scala(path) && value.starts_with("using ");
     (comment_style(path, opening) && !directive).then_some(value)
 }
 
@@ -134,25 +157,170 @@ pub fn label(path: &Path, current: &[u8], previous: &[u8]) -> (String, bool) {
 
 /// Byte range of the complete permitted marker line, including its newline.
 pub fn marker_range(path: &Path, bytes: &[u8]) -> Option<std::ops::Range<usize>> {
-    // Without any text it is no note, just characters that look like one.
+    let range = message_range(bytes);
+    is_note(path, without_ending(&bytes[range.clone()])).then_some(range)
+}
+
+/// Without any text it is no note, just characters that look like one.
+fn is_note(path: &Path, line: &[u8]) -> bool {
     // A note can be in an older text encoding. It is private all the same.
-    let line = String::from_utf8_lossy(message_line(bytes));
-    if marker(path, line.as_bytes())?.trim().is_empty() {
-        return None;
-    }
-    let bom = if bytes.starts_with(BOM) { BOM.len() } else { 0 };
-    let first_end = line_end(bytes).map_or(bytes.len(), |i| i + 1);
-    let first = bytes[bom..first_end]
-        .strip_suffix(b"\n")
-        .unwrap_or(&bytes[bom..first_end]);
-    let first = first.strip_suffix(b"\r").unwrap_or(first);
-    let start = if first.starts_with(b"#!") || first == b"<?php" {
-        first_end
-    } else {
-        bom
+    let line = String::from_utf8_lossy(line);
+    marker(path, line.as_bytes()).is_some_and(|text| !text.trim().is_empty())
+}
+
+/// Probably meant as a note, but not written as one in this kind of file, or
+/// not at its start.
+fn suspicious(path: &Path, line: &[u8]) -> bool {
+    let line = String::from_utf8_lossy(line);
+    let line = line.trim_start();
+    let styles = comment_styles(path);
+    let rest = ["///>", "// >", "//>", "#>", "/*>", "<!-->"]
+        .iter()
+        .find_map(|form| line.strip_prefix(form))
+        .or_else(|| {
+            [("-->", "--"), ("-- >", "--"), (";>", ";>"), ("%>", "%>")]
+                .iter()
+                .filter(|(_, style)| styles.contains(style))
+                .find_map(|(form, _)| line.strip_prefix(form))
+        });
+    rest.is_some_and(|rest| {
+        rest.starts_with(char::is_whitespace)
+            && rest.trim_start().starts_with(char::is_alphabetic)
+            && !(scala(path) && rest.trim_start().starts_with("using "))
+    })
+}
+
+/// Lines that are content in some files, such as output in R or arrows in SQL.
+/// They are known when the file already began with them, in a version in Git.
+fn known(line: &[u8], before: &HashSet<Vec<u8>>) -> bool {
+    let sign = |line: &[u8]| {
+        let rest = line.strip_prefix(b"--").unwrap_or(line).trim_ascii_start();
+        let sign = rest
+            .get(rest.iter().position(|byte| *byte == b'>')? + 1..)?
+            .trim_ascii_start()
+            .first()
+            .copied()?;
+        (!sign.is_ascii_alphanumeric()).then_some(sign)
     };
-    let end = line_end(&bytes[start..]).map_or(bytes.len(), |i| start + i + 1);
-    Some(start..end)
+    [b"#>".as_slice(), b"--", b"%>", b";>"]
+        .iter()
+        .any(|form| line.starts_with(form))
+        && (before.contains(line)
+            || sign(line).is_some()
+                && before.iter().any(|old| old[..2] == line[..2] && sign(old) == sign(line)))
+}
+
+const LONGEST: usize = 65_536;
+
+/// All notes at the top of a file: the first one, and older ones below it, also
+/// behind empty lines. `complete` is false when more follows after `bytes`.
+pub fn notes(
+    path: &Path,
+    bytes: &[u8],
+    complete: bool,
+    before: &HashSet<Vec<u8>>,
+) -> Result<Vec<std::ops::Range<usize>>> {
+    let mut at = if bytes.starts_with(BOM) { BOM.len() } else { 0 };
+    let mut found = Vec::new();
+    while at < bytes.len() {
+        let end = line_end(&bytes[at..]).map(|i| at + i + 1);
+        let whole = end.is_some() || complete;
+        let range = at..end.unwrap_or(bytes.len());
+        let line = without_ending(&bytes[range.clone()]);
+        if !whole || range.len() > LONGEST {
+            let possible = [
+                b"//>".as_slice(),
+                b"#>",
+                b"--",
+                b";>",
+                b"%>",
+                b"/*>",
+                b"<!-->",
+                b"#!",
+            ]
+            .iter()
+            .any(|form| line.starts_with(form));
+            ensure!(
+                !possible,
+                "message line exceeds 64 KiB; shorten it before committing"
+            );
+            break;
+        }
+        at = range.end;
+        if script_start(line) {
+            continue;
+        }
+        let below = !found.is_empty();
+        if is_note(path, line) || below && suspicious(path, line) {
+            if known(line, before) {
+                break;
+            }
+            found.push(range);
+        } else if !(below
+            && (line.trim_ascii().is_empty()
+                || marker(path, String::from_utf8_lossy(line).as_bytes()).is_some()))
+        {
+            break;
+        }
+    }
+    Ok(found)
+}
+
+/// The note lines a version in Git begins with.
+pub fn top_lines(path: &Path, bytes: &[u8]) -> HashSet<Vec<u8>> {
+    notes(path, bytes, true, &HashSet::new())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|range| without_ending(&bytes[range]).to_vec())
+        .collect()
+}
+
+/// Lines near the start that look like notes and were not taken out, with
+/// their numbers. The first is the message line itself when it is a note.
+pub fn leftovers(path: &Path, bytes: &[u8]) -> Vec<(usize, String)> {
+    const LOOKED_AT: usize = 20;
+    // Windows editors can write two bytes for each character.
+    let wide = match bytes {
+        [0xff, 0xfe, rest @ ..] => Some((rest, u16::from_le_bytes as fn([u8; 2]) -> u16)),
+        [0xfe, 0xff, rest @ ..] => Some((rest, u16::from_be_bytes as fn([u8; 2]) -> u16)),
+        _ => None,
+    }
+    .map(|(rest, unit)| {
+        let units: Vec<_> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .take(8192)
+            .map(|pair| unit(*pair))
+            .collect();
+        String::from_utf16_lossy(&units).into_bytes()
+    });
+    let bytes = wide.as_deref().unwrap_or(bytes);
+    let message = message_range(bytes).start;
+    let mut at = if bytes.starts_with(BOM) { BOM.len() } else { 0 };
+    let mut found = Vec::new();
+    for number in 1..=LOOKED_AT {
+        if at >= bytes.len() {
+            break;
+        }
+        let end = line_end(&bytes[at..]).map_or(bytes.len(), |i| at + i + 1);
+        let line = without_ending(&bytes[at..end]);
+        if suspicious(path, line) || at == message && is_note(path, line) {
+            found.push((number, String::from_utf8_lossy(line).trim().to_owned()));
+        }
+        at = end;
+    }
+    found
+}
+
+/// How a note is written in this kind of file, if it can hold one.
+pub fn right_form(path: &Path) -> Option<&'static str> {
+    Some(match *comment_styles(path).first()? {
+        "--" => "-->",
+        "/*>" => "/*> ... */",
+        "<!-->" => "<!--> ... -->",
+        other => other,
+    })
 }
 
 #[cfg(test)]
@@ -244,6 +412,7 @@ mod tests {
             ("error.txt", "--> src/main.rs:3\n"),
             ("list.ts", "--> x\n"),
             ("page.erb", "%> text\n"),
+            ("a.java", "//> using dep x\n"),
             ("a.ts", "//>\ncode\n"),
             ("quote.md", "#> text\n"),
         ] {
@@ -253,6 +422,7 @@ mod tests {
                 "{path}"
             );
         }
+        assert!(marker(Path::new("a.ts"), b"//> using the old key").is_some());
         let text = "\u{feff}//> note\ncode\n".as_bytes();
         assert_eq!(marker_range(Path::new("a.ts"), text), Some(3..12));
     }

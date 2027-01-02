@@ -953,8 +953,13 @@ pub fn commit(repo: Repo, request: CommitRequest, executable: &Path) -> Result<V
         }
         .into());
     }
+    let warning = repo
+        .clone()
+        .refreshed_head()
+        .and_then(|repo| crate::commit::note_warning(&repo))
+        .unwrap_or_default();
     let mut git = Git::new(repo);
     git.commands = outcome.commands;
     let head = git.head()?;
-    Ok(git.finish(json!({"head": head})))
+    Ok(git.finish(json!({"head": head, "warning": warning})))
 }
