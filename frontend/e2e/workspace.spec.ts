@@ -321,3 +321,31 @@ test('warns when saves are not kept, and Fix it really keeps the next save', asy
     await expect.poll(() => paradox('watch', '--status'), { timeout: 10_000 }).toContain('not running')
   }
 })
+
+test('no text is smaller than 11 points, code keeps its size, and nothing sticks out', async ({ page }) => {
+  paradox('loop', 'sample.ts')
+  writeFileSync(join(root, 'sample.ts'), working + 'one more line\n')
+  await page.goto(url)
+  const tooSmall = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('body *')].filter(element => !element.closest('.monaco-editor, .monaco-diff-editor, .sr-only') && element.checkVisibility() && [...element.childNodes].some(node => node.nodeType === 3 && node.textContent!.trim()) && parseFloat(getComputedStyle(element).fontSize) < 11).map(element => `${element.className} ${element.textContent!.slice(0, 30)}`))
+  // A button or a badge whose words do not fit, and is not made to cut them off.
+  const sticksOut = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('button, .count, .head-badge, .version')].filter(element => element.checkVisibility() && element.scrollWidth > element.clientWidth + 1 && !element.closest('.monaco-diff-editor') && !element.querySelector('.truncate, .what')).map(element => `${element.className} ${element.textContent!.slice(0, 30)}`).concat(document.documentElement.scrollWidth > window.innerWidth ? ['the page'] : []))
+  for (const [width, height] of [[1280, 720], [1000, 600], [390, 700]]) {
+    await page.setViewportSize({ width, height })
+    for (const name of [/^Go back$/, /^Changes/, /^History$/, /^More$/]) {
+      await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name }).click()
+      if (String(name).includes('Changes')) {
+        await page.locator('.file-name').filter({ hasText: 'sample.ts' }).click()
+        await expect(page.locator('.monaco-diff-editor')).toBeVisible()
+        const hunks = page.locator('.selection-panel')
+        if (!await hunks.evaluate(element => element.hasAttribute('open'))) await page.getByText('Select hunks or lines').click()
+        expect(await page.locator('.patch-line').first().evaluate(element => getComputedStyle(element).fontSize)).toBe('11px')
+      }
+      if (String(name).includes('History')) {
+        await page.getByRole('button', { name: /Initial fixture/ }).click()
+        await expect(page.getByRole('heading', { name: 'Initial fixture' })).toBeVisible()
+      }
+      expect(await tooSmall(), `${name} ${width}`).toEqual([])
+      expect(await sticksOut(), `${name} ${width}`).toEqual([])
+    }
+  }
+})
