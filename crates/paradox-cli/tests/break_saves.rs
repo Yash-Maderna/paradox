@@ -414,9 +414,17 @@ fn an_empty_list_says_why_and_a_deletion_is_called_so() {
 
 #[test]
 fn all_notes_at_the_top_stay_private() {
-    let root = started(&[("a.ts", "base\n"), ("b.py", "#!/bin/python\nbase\n"), ("c.ts", "base\n")]);
+    let root = started(&[
+        ("a.ts", "base\n"),
+        ("b.py", "#!/bin/python\nbase\n"),
+        ("c.ts", "base\n"),
+    ]);
     let root = root.path();
-    fs::write(root.join("a.ts"), "//> new\n//> older\r\n//> oldest\nnext\n//> text\n").unwrap();
+    fs::write(
+        root.join("a.ts"),
+        "//> new\n//> older\r\n//> oldest\nnext\n//> text\n",
+    )
+    .unwrap();
     fs::write(root.join("b.py"), "#!/bin/python\n#> new\n#> older\nnext\n").unwrap();
     fs::write(root.join("c.ts"), "//> new\n//> older").unwrap();
     ok(px(root, &["commit", "-m", "next"]));

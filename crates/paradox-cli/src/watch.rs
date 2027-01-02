@@ -105,6 +105,7 @@ fn gaps(repo: &Repo, all: bool) -> String {
         let store = LoopStore::try_open(repo.clone(), std::time::Duration::from_secs(3))?
             .context("the store is busy")?;
         let mut lines = store.gaps(None)?;
+        lines.extend(paradox_core::setup::notes_unguarded(repo));
         let missed = if all {
             paradox_core::ui_loops::missed(&store)?
         } else {

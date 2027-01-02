@@ -39,6 +39,13 @@ fn capture(args: &[OsString], index: usize) {
     let repo = match paradox_core::repo::Repo::discover(&args[..index]) {
         Ok(repo) => repo,
         Err(error) => {
+            if options.hook.as_deref() == Some("pre-commit") {
+                // Without the project no note can be taken out.
+                eprintln!(
+                    "paradox: commit stopped, because private notes cannot be left out here: {error:#}\nTo commit everything as it is: git commit --no-verify"
+                );
+                std::process::exit(1);
+            }
             eprintln!("paradox loop: {error:#}");
             return;
         }
@@ -104,6 +111,11 @@ fn capture(args: &[OsString], index: usize) {
                 let repo = &store.repo;
                 !repo.root.join(&repo.prefix).join(file).is_dir()
             });
+            if options.files.is_empty()
+                && let Some(note) = paradox_core::setup::notes_unguarded(&store.repo)
+            {
+                eprintln!("paradox loop: {note}");
+            }
             if options.files.is_empty() || !named {
                 for gap in store.gaps(Some(&report.left))? {
                     eprintln!("paradox loop: {gap}");
