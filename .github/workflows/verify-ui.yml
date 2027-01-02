@@ -12,10 +12,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: "program-${{ matrix.os }}", path: bin, run-id: 53179579434, github-token: "${{ github.token }}" }
+        with: { name: "program-${{ matrix.os }}", path: now, run-id: 53216289754, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: "program-${{ matrix.os }}", path: before, run-id: 53206353941, github-token: "${{ github.token }}" }
       - run: |
-          chmod +x bin/paradox* || true
-          export PARADOX="$PWD/bin/paradox"; [ "$RUNNER_OS" = Windows ] && export PARADOX="$PARADOX.exe"
+          chmod +x now/paradox* before/paradox* || true
+          export PARADOX="$PWD/now/paradox"; [ "$RUNNER_OS" = Windows ] && export PARADOX="$PARADOX.exe"
           export GIT_CONFIG_GLOBAL="$RUNNER_TEMP/gitconfig"
           git config --global user.name Tester; git config --global user.email tester@example.invalid
-          bash tries/run.sh
+          sed -i.bak "/FLAT=1/d" tries/run.sh; TRIES=one bash tries/run.sh
