@@ -1,67 +1,31 @@
-name: Before version-1
+name: A long working day
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  waiting:
+  day:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-15-intel]
+        seed: [x, y]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     defaults: { run: { shell: bash } }
-    env: { PYTHONUTF8: '1' }
-    steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - uses: ./.github/actions/frontend
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build both
-        run: |
-          x=; [ "$RUNNER_OS" = Windows ] && x=.exe
-          mkdir -p "$RUNNER_TEMP/p"
-          for w in new old; do
-            c=origin/second-night; [ $w = old ] && c=origin/version-1
-            git checkout -q $c -- crates; git log -1 --oneline $c
-            cargo build -q --release -p paradox-cli; cp target/release/paradox$x "$RUNNER_TEMP/p/$w$x"
-          done
-      - name: Try
-        run: |
-          x=; [ "$RUNNER_OS" = Windows ] && x=.exe
-          python3 -m venv "$RUNNER_TEMP/v" 2>/dev/null || python -m venv "$RUNNER_TEMP/v"; py="$RUNNER_TEMP/v/bin/python"; [ "$RUNNER_OS" = Windows ] && py="$RUNNER_TEMP/v/Scripts/python"
-          "$py" -m pip -q install zstandard blake3
-          cd "$RUNNER_TEMP"; for s in 1 2 3; do "$py" "$GITHUB_WORKSPACE/.github/power/wait.py" "$RUNNER_TEMP/p/old$x" "$RUNNER_TEMP/p/new$x" 6 $s > out$s.txt 2>&1 & done; wait; cat out*.txt
-  often:
-    runs-on: windows-latest
-    timeout-minutes: 90
+    env: { PYTHONUTF8: '1', SEED: '${{ matrix.seed }}' }
     steps:
       - uses: actions/checkout@v4
         with: { ref: second-night }
       - uses: ./.github/actions/frontend
       - uses: dtolnay/rust-toolchain@stable
-      - shell: bash
-        run: |
-          git log -1 --oneline
-          cargo test -p paradox-cli --test watch --no-run
-          for n in $(seq 35); do echo "ROUND $n"; timeout 300 cargo test -q -p paradox-cli --test watch 2>&1 | grep -aE "FAILED|^test result|panicked" || true; done
-  fails-before:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-15-intel]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    defaults: { run: { shell: bash } }
-    steps:
       - uses: actions/checkout@v4
-        with: { ref: second-night, fetch-depth: 0 }
-      - uses: ./.github/actions/frontend
-      - uses: dtolnay/rust-toolchain@stable
-      - run: |
-          for c in 41bf87d origin/second-night; do
-            echo "== PROGRAM $c"; git checkout -q $c -- crates/paradox-core/src crates/paradox-cli/src
-            cargo test -p paradox-cli --test watch -- removes_no_version busy_log comes_to_an_end 2>&1 | grep -aE "^test |panicked|^of |left|right|were saved|^error" || true
-            cargo test -p paradox-cli --test workflow -- a_moved_program 2>&1 | grep -aE "^test |panicked|^error" || true
-          done
+        with: { path: scripts-of-trial, sparse-checkout: .github/power }
+      - name: Play
+        run: |
+          x=; [ "$RUNNER_OS" = Windows ] && x=.exe
+          git log -1 --oneline; cargo build -q --release -p paradox-cli
+          python3 -m venv "$RUNNER_TEMP/v" 2>/dev/null || python -m venv "$RUNNER_TEMP/v"; py="$RUNNER_TEMP/v/bin/python"; [ "$RUNNER_OS" = Windows ] && py="$RUNNER_TEMP/v/Scripts/python"
+          "$py" -m pip -q install zstandard blake3
+          export DAY=$("$py" -c "import os,pathlib;p=pathlib.Path(os.environ['RUNNER_TEMP'])/'day';p.mkdir();print(p.resolve().as_posix())") PROGRAM=$("$py" -c "import pathlib,sys;print(pathlib.Path(sys.argv[1]).resolve().as_posix())" target/release/paradox$x)
+          for n in 1 2; do for p in editors branches paradox; do echo "PIECE $p"; SEED=$SEED$n "$py" scripts-of-trial/.github/power/day.py $p 600 2>&1 || true; done; done
