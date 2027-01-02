@@ -18,6 +18,14 @@ def check(where, have, acked):
     got = {(x[1], x[3]) for x in have}
     lost = [k for k in acked if k not in got]
     if lost: fail(where, 'said saved, now gone', len(lost), 'of', len(acked), lost[0][0])
+def still(img, snap):
+    """A copy that is one true moment: taken again until nothing changed while it was made."""
+    tries = 0
+    while True:
+        shutil.copyfile(img, snap); tries += 1
+        if subprocess.run(['cmp', '-s', img, snap]).returncode == 0: return tries
+        if tries > 40: raise RuntimeError('the disk never rests')
+        time.sleep(.05)
 def cuts():
     sh('sudo apt-get -qq install -y xfsprogs btrfs-progs >/dev/null 2>&1')
     for fs, mk, opt in (('ext4', 'mkfs.ext4 -q -F', 'commit=300'), ('ext4wb', 'mkfs.ext4 -q -F', 'commit=300,data=writeback'), ('xfs', 'mkfs.xfs -q -f', ''), ('btrfs', 'mkfs.btrfs -q -f', 'commit=300')):
@@ -34,7 +42,7 @@ def cuts():
                 time.sleep(rng.random() * took * 1.05)
                 if q.poll() is None: q.send_signal(signal.SIGSTOP); during += 1
             if q.poll() == 0: acked |= set(now.items())
-            shutil.copyfile(img, snap)                       # the moment of the power cut
+            still(img, snap)                                 # the moment of the power cut
             if q.poll() is None: q.send_signal(signal.SIGCONT); q.wait()
             c, o = sh(f'sudo mount -o loop,{"nouuid" if fs == "xfs" else "rw"} {snap} {m2}')
             if c: fail(fs, 'mount after the cut', o); continue
