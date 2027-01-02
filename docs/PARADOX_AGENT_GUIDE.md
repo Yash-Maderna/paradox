@@ -8,9 +8,10 @@ Before editing a tracked file, write a fresh one-line description on its first
 line using its comment syntax followed by `>`. The forms are `//> fix validation`,
 `#> handle empty input`, `-- > add index`, `;> update config`, `%> fix equation`,
 `/*> adjust spacing */` and `<!--> fix layout -->`. Include the closing delimiter
-for CSS and HTML forms. Use the form that is a
-comment in that kind of file; in Markdown, HTML and XML only `<!--> -->`. Write no
-message in Haskell, log, CSV, TSV, patch or diff files, or in any kind without one
+for the CSS and Markdown forms. Use the form that is a
+comment in that kind of file; in Markdown only `<!--> -->`, unless the file starts with
+`---`. Write no message in HTML, where a browser shows it on the page, in XML, where
+nothing may stand before the first line, in Haskell, log, CSV, TSV, patch or diff files, or in any kind without one
 of these comment forms: it would be committed as text. After a shebang or a standalone `<?php`, use line two.
 Never insert comments into JSON; Paradox labels those edits automatically. A
 message left unchanged on the next save is stale and gets an automatic diff label.

@@ -21,8 +21,8 @@ git rev-parse --git-path hooks
 - The second command prints the folder of the Git hooks. There is no file `pre-commit`
   in it, or it does not mention paradox: look into the folder `paradox` inside the one
   that `git rev-parse --git-common-dir` prints.
-  - It holds a file `setup-*.json`: Paradox is set up, but this project shares its
-    hooks. Go to **Before you edit**, and commit with `paradox commit` only.
+  - It holds a file `setup-*.json` other than `setup-hooks.json`: Paradox is set up, but
+    this project shares its hooks. Go to **Before you edit**, and commit with `paradox commit` only.
   - There are saved versions but no such file: it was used here and may have been taken
     out on purpose. Say so and go to **Set up** only if the user wants it back.
   - There is no such folder: go to **Set up**.
@@ -99,7 +99,7 @@ that. Never track files that hold passwords or keys.
 You may put a short note on the first line of a file you edit, for example
 `//> fix the total` (`#>` in Python or shell, `/*> ... */` in CSS). It becomes the name
 of that version, and Paradox keeps it out of commits. Do not add one to HTML, where a
-browser shows it on the page, or to JSON or a kind of file not named here.
+browser shows it on the page, or to XML, JSON or a kind of file not named here.
 
 ## 5. Go back
 
