@@ -1,79 +1,47 @@
-name: Verify browser UI against an existing build
-on:
-  workflow_dispatch:
-    inputs:
-      build_run:
-        description: Build workflow containing the exact native release artifacts
-        required: true
-        type: string
-permissions:
-  contents: read
-  actions: read
+name: Install trials only
+on: workflow_dispatch
+permissions: { contents: read, actions: read }
 jobs:
-  browser:
+  install:
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            artifact: paradox-Linux-X64
-          - os: macos-15
-            artifact: paradox-macOS-ARM64
-          - os: windows-latest
-            artifact: paradox-Windows-X64
+      matrix: { os: [ubuntu-22.04, ubuntu-24.04-arm, macos-15-intel, macos-15, windows-latest] }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
+    env: { PARADOX_DOWNLOAD: 'http://127.0.0.1:8123' }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '26.4.0'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
-        working-directory: frontend
       - uses: actions/download-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}
-          path: ui-bin
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.build_run }}
-      - if: runner.os != 'Windows'
-        run: chmod +x ui-bin/paradox
-      - name: Verify macOS startup frameworks remain lazy
-        if: runner.os == 'macOS'
+        with: { name: all-downloads, path: files, run-id: '53299241321', github-token: '${{ github.token }}' }
+      - name: Install and use it like a new user
+        if: runner.os != 'Windows'
         run: |
-          otool -L ui-bin/paradox | tee startup-dependencies.txt
-          python3 - <<'PY'
-          from pathlib import Path
-          linked = Path('startup-dependencies.txt').read_text()
-          for framework in ('CoreFoundation.framework', 'CoreServices.framework'):
-              assert framework not in linked, f'{framework} must load only on demand: {linked}'
-          PY
-      - name: Record exact binary and browser fixture provenance
-        env:
-          BUILD_RUN: ${{ inputs.build_run }}
-        shell: bash
+          python3 -m http.server 8123 --bind 127.0.0.1 --directory files >/dev/null 2>&1 &
+          sleep 2
+          sh files/install.sh
+          python3 scripts/release_check.py "$HOME/.local/bin/paradox"
+          echo changed >> "files/$(cd files && ls paradox-* | grep "$([ "$RUNNER_OS" = macOS ] && echo macos || echo linux)-$([ "$RUNNER_ARCH" = ARM64 ] && echo arm64 || echo x64)")"
+          if PARADOX_INSTALL_DIR="$PWD/never" sh files/install.sh; then echo 'a changed download was accepted'; exit 1; fi
+          test ! -e never/paradox
+      - name: Use it with the older Git of an older Linux
+        if: matrix.os == 'ubuntu-22.04'
         run: |
-          mkdir ui-evidence
-          python -c 'import hashlib,json,os,pathlib; p=pathlib.Path("ui-bin")/("paradox.exe" if os.name=="nt" else "paradox"); fixture=pathlib.Path("frontend/e2e/workspace.spec.ts"); data={"build_run":os.environ["BUILD_RUN"],"fixture_source":os.environ["GITHUB_SHA"],"binary_sha256":hashlib.sha256(p.read_bytes()).hexdigest(),"fixture_sha256":hashlib.sha256(fixture.read_bytes()).hexdigest()}; pathlib.Path("ui-evidence/provenance.json").write_text(json.dumps(data,indent=2)); print(data)'
-      - run: npx playwright install --with-deps chromium
-        working-directory: frontend
-      - name: Test the embedded UI with native Git and a disposable repository
-        shell: bash
-        working-directory: frontend
+          docker run --rm -v "$HOME/.local/bin:/app:ro" -v "$PWD/scripts:/scripts:ro" ubuntu:22.04 sh -ec '
+            apt-get update -qq && apt-get install -yqq git python3 >/dev/null
+            git --version
+            python3 /scripts/release_check.py /app/paradox'
+      - name: Install and use it like a new user
+        if: runner.os == 'Windows'
+        shell: powershell
         run: |
-          suffix=''
-          if [ "$RUNNER_OS" = Windows ]; then suffix='.exe'; fi
-          PARADOX_BIN="$GITHUB_WORKSPACE/ui-bin/paradox$suffix" PLAYWRIGHT_CHANNEL=chromium npm run test:e2e 2>&1 | tee ../ui-evidence/browser.log
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: ui-evidence-${{ runner.os }}-${{ runner.arch }}
-          path: |
-            ui-evidence/
-            frontend/playwright-report/
-            frontend/test-results/
-            startup-dependencies.txt
-          if-no-files-found: error
-          retention-days: 7
+          $server = Start-Process python -ArgumentList '-m','http.server','8123','--bind','127.0.0.1','--directory','files' -PassThru -WindowStyle Hidden
+          Start-Sleep 3
+          & .\files\install.ps1
+          python scripts/release_check.py "$env:LOCALAPPDATA\Programs\Paradox\paradox.exe"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Add-Content files\paradox-windows-x64.zip 'changed'
+          $env:PARADOX_INSTALL_DIR = "$PWD\never"
+          & .\files\install.ps1
+          if ($LASTEXITCODE -ne 1 -or (Test-Path never\paradox.exe)) { throw 'a changed download was accepted' }
+          Stop-Process $server
+          exit 0
