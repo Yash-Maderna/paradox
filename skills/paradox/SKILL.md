@@ -1,6 +1,6 @@
 ---
 name: paradox
-description: Undo for the time between commits. Paradox keeps every save of a file, so a broken edit can be taken back without losing other work. Use it when the user wants to install or set up Paradox, asks to go back to an earlier version of a file ("before you broke it", "how it was 10 minutes ago"), asks what changed recently, or when you are about to edit files in a project where Paradox is set up (the folder "paradox" exists inside its Git directory).
+description: Undo for the time between commits. Paradox keeps every save of a file, so a broken edit can be taken back without losing other work. Use it when the user wants to install or set up Paradox, asks to go back to an earlier version of a file ("before you broke it", "how it was 10 minutes ago"), asks what changed recently, or when you are about to edit files in a project where Paradox is set up (its Git hook "pre-commit" mentions paradox).
 license: MIT
 ---
 
@@ -14,12 +14,12 @@ them, and put one file back without touching any other file.
 
 ```sh
 paradox --help
-git rev-parse --git-common-dir
+git rev-parse --git-path hooks
 ```
 
 - `paradox` is not found: go to **Install**.
-- There is no `paradox` folder inside the directory the second command prints: go
-  to **Set up**.
+- The second command prints the folder of the Git hooks. There is no file `pre-commit`
+  in it, or it does not mention paradox: go to **Set up**.
 - The second command fails: this is not a Git project. Ask before creating one.
 - Both are fine: go to **Before you edit**.
 
@@ -45,8 +45,9 @@ Remove-Item paradox-install.ps1
 ```
 
 The script checks the download and prints where the program is. If a new terminal
-is needed before `paradox` is found, use the printed full path until then. If the
-script stops, show the user its message. Do not work around a failed check.
+is needed before `paradox` is found, use the printed full path until then, and ask
+the user to run the line the script printed: editors and Claude Code call `paradox`
+by its name, and save nothing until they find it. If the script stops, show the user its message. Do not work around a failed check.
 
 ## 3. Set up a project
 
@@ -57,8 +58,8 @@ paradox init
 ```
 
 It adds two Git hooks and, in `.vscode` and `.claude`, entries that save a copy
-after each edit. It keeps existing settings. `paradox init --uninstall` takes its
-entries out again and keeps the saved versions.
+after each edit. It keeps existing settings. VS Code and Cursor also need the
+extension "Run on Save".
 
 Then check it: run `paradox loop` and `paradox loop --stats`. The second one prints
 `loops=` and the number of saved versions; 0 is normal while nothing has changed
@@ -109,6 +110,18 @@ run it with `--yes`.
 
 The user can do all this in the browser with `paradox ui`. Offer it when they want
 to look around for themselves.
+
+## 6. Take it out
+
+Only when the user asks:
+
+```sh
+paradox watch --stop
+paradox init --uninstall
+```
+
+The saved versions stay in the folder `paradox` inside the Git directory. To remove
+Paradox from the computer, delete the program where the install script put it.
 
 ## Rules
 
