@@ -1,4 +1,4 @@
-name: Last trial
+name: Before version-1
 on:
   workflow_dispatch:
 permissions:
@@ -23,7 +23,7 @@ jobs:
           x=; [ "$RUNNER_OS" = Windows ] && x=.exe
           mkdir -p "$RUNNER_TEMP/p"
           for w in new old; do
-            c=origin/second-night; [ $w = old ] && c=0d4f692
+            c=origin/second-night; [ $w = old ] && c=origin/version-1
             git checkout -q $c -- crates; git log -1 --oneline $c
             cargo build -q --release -p paradox-cli; cp target/release/paradox$x "$RUNNER_TEMP/p/$w$x"
           done
@@ -46,12 +46,22 @@ jobs:
           git log -1 --oneline
           cargo test -p paradox-cli --test watch --no-run
           for n in $(seq 35); do echo "ROUND $n"; timeout 300 cargo test -q -p paradox-cli --test watch 2>&1 | grep -aE "FAILED|^test result|panicked" || true; done
-  console:
-    runs-on: windows-latest
-    timeout-minutes: 30
+  fails-before:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
+        with: { ref: second-night, fetch-depth: 0 }
       - uses: ./.github/actions/frontend
       - uses: dtolnay/rust-toolchain@stable
-      - shell: bash
-        run: cargo test -p paradox-cli --test watch has_a_console
+      - run: |
+          for c in 41bf87d origin/second-night; do
+            echo "== PROGRAM $c"; git checkout -q $c -- crates/paradox-core/src crates/paradox-cli/src
+            cargo test -p paradox-cli --test watch -- removes_no_version busy_log comes_to_an_end 2>&1 | grep -aE "^test |panicked|^of |left|right|were saved|^error" || true
+            cargo test -p paradox-cli --test workflow -- a_moved_program 2>&1 | grep -aE "^test |panicked|^error" || true
+          done

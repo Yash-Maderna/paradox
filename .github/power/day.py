@@ -44,7 +44,7 @@ def save(path,text=None,way=None):
     global n; n+=1; f=R/path
     if not f.exists(): return
     if text is None:
-        lines=f.read_text().splitlines()[-400:]; lines.insert(rnd.randrange(len(lines)+1),f'const s{n} = "{piece} {n} {rnd.random()}"'); text='\n'.join(lines)+'\n'
+        lines=f.read_text().splitlines()[-400:]; top=next((i for i,l in enumerate(lines) if not l.startswith('//> note')),len(lines)); lines.insert(rnd.randrange(top,len(lines)+1),f'const s{n} = "{piece} {n} {rnd.random()}"'); text='\n'.join(lines)+'\n'
     way=way or rnd.choice(ways); settle(path,'overwritten'); way(f,text); live[path]=(time.time(),text,way.__name__)
 files=lambda: git('ls-files','src').stdout.split()
 def before(why):        # Git is about to change files: what stands long enough counts
